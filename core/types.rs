@@ -38,6 +38,7 @@ mod custom_type;
 mod enum_type;
 
 pub(crate) use builtin::builtin_types;
+pub use builtin::NumericType;
 pub use custom_type::{
     Conversion, ConversionFn, Representation, Subscript, TextInput, TextOutput, Type, UserType,
 };

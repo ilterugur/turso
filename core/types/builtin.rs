@@ -1,14 +1,17 @@
 //! The built-in types: the types that every database has when custom types
 //! are on.
 
-use super::{Conversion, StorageClass, Type};
+use super::{Conversion, StorageClass, TextInput, TextOutput, Type};
 use crate::ast::{self, ResolveType};
-use crate::functions::builtin::{exec_boolean_to_int, exec_validate_ipaddr};
+use crate::functions::builtin::{exec_boolean_to_int, exec_numeric_fit, exec_validate_ipaddr};
 use crate::functions::datetime_input::exec_temporal_encode;
+use crate::numeric::decimal::{format_numeric_text, stored_numeric_text, Decimal};
 use crate::schema::{
     sqlite_operator, OperatorArg, OperatorSignature, RangeOffsets, BINARY_OPERATORS,
     PREFIX_OPERATORS,
 };
+use crate::type_ordering::TypeOrdering;
+use crate::Numeric;
 use crate::{LimboError, Result, Value};
 
 /// The built-in types, in the order they are registered.
@@ -538,6 +541,113 @@ impl Type for Bytea {
     fn operators(&self) -> Vec<ast::TypeOperator> {
         less_than()
     }
+}
+
+/// An exact decimal number. `numeric(precision, scale)` limits the digits; a
+/// column declared `numeric` has no limits. It is stored as a blob that sorts
+/// in the order of the numbers, takes `NaN` and the infinities, and is written
+/// as text by its OUTPUT.
+#[derive(Debug, Clone, Copy)]
+pub struct NumericType;
+
+impl Type for NumericType {
+    fn name(&self) -> &str {
+        "numeric"
+    }
+
+    fn params(&self) -> Vec<ast::TypeParam> {
+        vec![
+            value_param("any"),
+            param("precision", "integer"),
+            param("scale", "integer"),
+        ]
+    }
+
+    fn base(&self) -> &str {
+        "blob"
+    }
+
+    fn input(&self) -> Option<TextInput> {
+        Some(|_, text| numeric_input(text))
+    }
+
+    fn output(&self) -> Option<TextOutput> {
+        Some(numeric_output)
+    }
+
+    fn params_optional(&self) -> bool {
+        true
+    }
+
+    fn coerce(&self) -> Option<Conversion> {
+        Some(Conversion::Function(numeric_coerce))
+    }
+
+    fn range_offsets(&self) -> RangeOffsets {
+        RangeOffsets::Numeric
+    }
+
+    fn ordering(&self) -> Option<TypeOrdering> {
+        Some(TypeOrdering::numeric())
+    }
+
+    /// `numeric op x` and `x op numeric` for `+ - * / %`, and `-numeric`,
+    /// compute exactly, and the result is a numeric. The functions read plain
+    /// values as they are, so nothing is encoded first: encoding a literal to
+    /// the column's type would round it to the column's scale first
+    /// (`n * 0.005` would be `n * 0.01`). With a REAL value `+ - * /` are
+    /// SQLite's operators and give a REAL, as PostgreSQL gives double
+    /// precision; `%` with a REAL value does not exist, as in PostgreSQL. A
+    /// numeric has no other operators: `numeric & 1` is an error, as in
+    /// PostgreSQL.
+    fn operator_signatures(&self) -> Vec<OperatorSignature> {
+        use OperatorArg::{Exact, Real, Value};
+        let mut signatures = Vec::new();
+        let functions = [
+            ("+", "pg_numeric_add"),
+            ("-", "pg_numeric_sub"),
+            ("*", "pg_numeric_mul"),
+            ("/", "pg_numeric_div"),
+            ("%", "pg_numeric_mod"),
+        ];
+        for (op, func) in functions {
+            for args in [[Value, Value], [Value, Exact], [Exact, Value]] {
+                signatures.push(call(op, &args, func, "numeric"));
+            }
+            if op != "%" {
+                signatures.extend(sqlite_operator(op, Real));
+            }
+        }
+        let negate = "pg_numeric_neg";
+        signatures.push(call("-", &[Value], negate, "numeric"));
+        signatures
+    }
+}
+
+/// The stored form of the number that `text` reads as.
+fn numeric_input(text: &str) -> Result<Value> {
+    Ok(Value::from_blob(Decimal::parse(text, true)?.to_blob()))
+}
+
+/// The text of a numeric as it is read. An element of an array can still hold
+/// the integer or the REAL that was written.
+fn numeric_output(value: &Value) -> Result<String> {
+    match value {
+        Value::Text(text) => Ok(text.as_str().to_string()),
+        Value::Blob(stored) => stored_numeric_text(stored),
+        Value::Numeric(Numeric::Integer(integer)) => Ok(integer.to_string()),
+        Value::Numeric(Numeric::Float(float)) => {
+            format_numeric_text(&f64::from(*float).to_string())
+        }
+        other => Err(LimboError::InternalError(format!(
+            "a numeric reads as text, got {}",
+            other.value_type()
+        ))),
+    }
+}
+
+fn numeric_coerce(value: &Value, params: &[Value]) -> Result<Value> {
+    exec_numeric_fit(value, &params[0], &params[1])
 }
 
 /// The `value` parameter of a type that takes values of type `ty`.

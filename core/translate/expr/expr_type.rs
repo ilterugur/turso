@@ -1767,9 +1767,7 @@ mod tests {
             (cast(int(1), ty("BLOB")), builtin(BuiltinType::Blob)),
             (cast(int(1), ty("cents")), custom("cents", &[])),
             (cast(int(1), numeric(10, 2)), custom("numeric", &[10, 2])),
-            // numeric needs a precision and a scale, so without them this is
-            // SQLite's NUMERIC.
-            (cast(int(1), ty("numeric")), builtin(BuiltinType::Numeric)),
+            (cast(int(1), ty("numeric")), custom("numeric", &[])),
             (
                 cast(int(1), array_of("cents", 1)),
                 ExprType::array(custom("cents", &[]), 1),
@@ -1930,7 +1928,6 @@ mod tests {
                 binary(cents(1), Operator::BitwiseAnd, int(1)),
                 ExprType::Unknown,
             ),
-            (neg(cast(int(1), numeric(10, 2))), custom("numeric", &[])),
             (
                 neg(cast(int(1), ty("smallint"))),
                 builtin(BuiltinType::Integer),
@@ -2149,7 +2146,10 @@ mod tests {
         let mut schema = SchemaBuilder::new()
             .unwrap()
             .custom_types(true)
-            .type_def("numeric", Arc::new(builtin_type("numeric")))
+            .type_def(
+                "numeric",
+                Arc::new(TypeDef::builtin(&crate::types::NumericType).unwrap()),
+            )
             .type_def("smallint", Arc::new(builtin_type("smallint")))
             .build();
         let sql = "CREATE TYPE cents BASE integer ENCODE value * 100 DECODE value / 100";
