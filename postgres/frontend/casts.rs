@@ -10,7 +10,7 @@
 
 use crate::catalog::regclass_text;
 use crate::error::sqlstate_error;
-use crate::functions::{float4_text, float8_text, format_type};
+use crate::functions::{float4_text, float8_text, float_numeric_text, format_type};
 use crate::pg_type::{
     bytea_to_int, check_oid_range, convert_float, int_to_bytea, name_input, type_input, IntegerType,
 };
@@ -18,10 +18,12 @@ use crate::pg_type::{regtype_text, vector_text};
 use crate::text::{encode_bytea, value_text, TextType};
 use std::sync::Arc;
 use turso_core::dialect::CastContext;
+use turso_core::types::{NumericType, Type};
 use turso_core::{Connection, LimboError, Numeric, Result, Value};
 use turso_pg_parser::sqlstate::{
-    SQLSTATE_CANNOT_COERCE, SQLSTATE_DATATYPE_MISMATCH, SQLSTATE_INVALID_PARAMETER_VALUE,
-    SQLSTATE_INVALID_TEXT_REPRESENTATION, SQLSTATE_NUMERIC_VALUE_OUT_OF_RANGE,
+    SQLSTATE_CANNOT_COERCE, SQLSTATE_DATATYPE_MISMATCH, SQLSTATE_FEATURE_NOT_SUPPORTED,
+    SQLSTATE_INVALID_PARAMETER_VALUE, SQLSTATE_INVALID_TEXT_REPRESENTATION,
+    SQLSTATE_NUMERIC_VALUE_OUT_OF_RANGE,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,6 +343,14 @@ pub(crate) fn convert(
     source: CastType,
     target: CastType,
 ) -> Result<Value> {
+    let stored_numeric_text;
+    let value = match (source, value) {
+        (CastType::Numeric, Value::Blob(stored)) => {
+            stored_numeric_text = Value::build_text(turso_core::stored_numeric_text(stored)?);
+            &stored_numeric_text
+        }
+        _ => value,
+    };
     if let (Value::Text(text), true, Some(read)) =
         (value, source.is_string(), type_input(target.oid()))
     {
@@ -372,7 +382,7 @@ pub(crate) fn convert(
         Text => to_text(connection, value, source),
         Name => to_name(connection, value, source),
         Bool => to_bool(value),
-        // FIXME(pg-catalog): A float cast to numeric keeps its value, where `float4_numeric` and `float8_numeric` keep 6 and 15 digits. Those functions read the text of the float as a numeric, so they come with the numeric type.
+        Numeric => to_numeric(value, source),
         _ => Ok(value.clone()),
     }
 }
@@ -425,8 +435,13 @@ fn from_jsonb(connection: &Arc<Connection>, value: &Value, target: CastType) -> 
         _ if target == Bool => "numeric",
         // The stored form of a jsonb number is numeric text, which PostgreSQL
         // casts as a numeric: exactly, and not through a float8.
-        _ if target.is_integer() => return numeric_text_to_integer(json, target),
+        _ if target.is_integer() => {
+            let number = numeric_text_to_i64(json, target)?;
+            check_integer_range(number, target)?;
+            return Ok(Value::from_i64(number));
+        }
         _ if target.is_float() => return convert(connection, value, Text, target),
+        _ if target == Numeric => return to_numeric(value, Text),
         _ => return Ok(value.clone()),
     };
     Err(sqlstate_error(
@@ -450,11 +465,7 @@ fn to_oid(value: &Value, source: CastType) -> Result<Value> {
 
 fn to_integer(value: &Value, source: CastType, target: CastType) -> Result<Value> {
     let number = match (value, source) {
-        // A numeric with a type modifier is stored as its text, which is cast
-        // exactly, and not through a float8.
-        (Value::Text(text), CastType::Numeric) => {
-            return numeric_text_to_integer(text.as_str(), target)
-        }
+        (Value::Text(text), CastType::Numeric) => numeric_text_to_i64(text.as_str(), target)?,
         (Value::Numeric(Numeric::Integer(n)), Oid | RegClass | RegType) if target == Int4 => {
             i64::from(*n as u32 as i32)
         }
@@ -473,33 +484,6 @@ fn to_integer(value: &Value, source: CastType, target: CastType) -> Result<Value
         }
         _ => return Ok(value.clone()),
     };
-    check_integer_range(number, target)?;
-    Ok(Value::from_i64(number))
-}
-
-/// The integer of type `target` that the numeric text `text` rounds to, half
-/// away from zero, as PostgreSQL casts a numeric to an integer type:
-/// `9007199254740993` stays exact and `-1.5` is -2.
-fn numeric_text_to_integer(text: &str, target: CastType) -> Result<Value> {
-    // The text is in numeric's output form: a sign, digits and a fraction,
-    // without an exponent.
-    let text = turso_core::format_numeric_text(text).map_err(|_| out_of_range(target))?;
-    let (negative, digits) = match text.strip_prefix('-') {
-        Some(digits) => (true, digits),
-        None => (false, text.as_str()),
-    };
-    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
-    let rounds_up = fraction
-        .as_bytes()
-        .first()
-        .is_some_and(|digit| *digit >= b'5');
-    let magnitude = whole
-        .parse::<i128>()
-        .ok()
-        .and_then(|whole| whole.checked_add(i128::from(rounds_up)))
-        .ok_or_else(|| out_of_range(target))?;
-    let number = if negative { -magnitude } else { magnitude };
-    let number = i64::try_from(number).map_err(|_| out_of_range(target))?;
     check_integer_range(number, target)?;
     Ok(Value::from_i64(number))
 }
@@ -554,18 +538,74 @@ fn to_float(value: &Value, source: CastType, target: CastType) -> Result<Value> 
     let number = match value {
         Value::Numeric(number) => *number,
         Value::Text(text) if source == CastType::Numeric => {
-            Numeric::Float(turso_core::Double::new(parse_numeric(text.as_str())?))
+            let float = text
+                .as_str()
+                .trim()
+                .parse()
+                .map_err(|_| input_error(text.as_str(), "numeric"))?;
+            Numeric::Float(turso_core::Double::new(float))
         }
         _ => return Ok(value.clone()),
     };
-    Ok(Value::from_f64(convert_float(number, single)?))
+    let float = convert_float(number, single)?;
+    // A numeric has no negative zero.
+    Ok(Value::from_f64(
+        if source == CastType::Numeric && float == 0.0 {
+            0.0
+        } else {
+            float
+        },
+    ))
 }
 
-/// A numeric with a type modifier is stored as its text.
-fn parse_numeric(text: &str) -> Result<f64> {
-    text.trim()
-        .parse()
-        .map_err(|_| input_error(text, "numeric"))
+/// The numeric that a value of `source` casts to, in its stored form. A float keeps the 6 digits of a float4 and the 15 of a
+/// float8, as `float4_numeric` and `float8_numeric` do.
+fn to_numeric(value: &Value, source: CastType) -> Result<Value> {
+    let text = match (value, source) {
+        (Value::Numeric(Numeric::Integer(number)), _) => number.to_string(),
+        (Value::Numeric(Numeric::Float(float)), Float4) => float_numeric_text(f64::from(*float), 6),
+        (Value::Numeric(Numeric::Float(float)), Float8) => {
+            float_numeric_text(f64::from(*float), 15)
+        }
+        (Value::Numeric(Numeric::Float(float)), _) => f64::from(*float).to_string(),
+        (Value::Text(text), _) => text.as_str().to_string(),
+        _ => return Ok(value.clone()),
+    };
+    let input = Type::input(&NumericType).expect("numeric reads text");
+    input(None, &text)
+}
+
+/// The integer that the numeric `text` rounds to, half away from zero, as
+/// PostgreSQL's numeric to integer casts do.
+fn numeric_text_to_i64(text: &str, target: CastType) -> Result<i64> {
+    let text = text.trim();
+    let message = match text {
+        "NaN" => Some("cannot convert NaN to "),
+        "Infinity" | "-Infinity" => Some("cannot convert infinity to "),
+        _ => None,
+    };
+    if let Some(message) = message {
+        let kind = match target {
+            Int2 => "smallint",
+            Int4 => "integer",
+            _ => "bigint",
+        };
+        return Err(sqlstate_error(
+            SQLSTATE_FEATURE_NOT_SUPPORTED,
+            format!("{message}{kind}"),
+            None,
+        ));
+    }
+    let (negative, unsigned) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    let round_up = fraction.starts_with(|c: char| c >= '5');
+    let magnitude: i128 =
+        whole.parse::<i128>().map_err(|_| out_of_range(target))? + i128::from(round_up);
+    let number = if negative { -magnitude } else { magnitude };
+    i64::try_from(number).map_err(|_| out_of_range(target))
 }
 
 fn to_text(connection: &Arc<Connection>, value: &Value, source: CastType) -> Result<Value> {
@@ -576,7 +616,6 @@ fn to_text(connection: &Arc<Connection>, value: &Value, source: CastType) -> Res
         (Value::Numeric(Numeric::Integer(n)), CastType::RegClass) => regclass_text(connection, *n),
         (Value::Numeric(Numeric::Integer(n)), CastType::RegType) => regtype_text(connection, *n),
         (Value::Numeric(Numeric::Integer(n)), _) => n.to_string(),
-        // FIXME(pg-catalog): A numeric without a type modifier is REAL, which is read as float8, so `1.0::numeric::text` is `1` where PostgreSQL gives `1.0`. A registered numeric type that needs no modifier gives the value its own output function.
         (Value::Numeric(Numeric::Float(f)), CastType::Float4) => float4_text(f64::from(*f) as f32),
         (Value::Numeric(Numeric::Float(f)), CastType::Float8) => float8_text(f64::from(*f)),
         (Value::Blob(bytes), CastType::Bytea) => encode_bytea(bytes, false),
