@@ -105,8 +105,15 @@ pub(crate) fn read_literal_operands(
         let chosen_already = std::mem::take(&mut wrapped);
         let cast_to = if chosen_already {
             None
-        } else if let ast::Expr::FunctionCall { name, args, .. } = expr {
-            choose_function_call(name, args, &context, dialect)?
+        } else if let ast::Expr::FunctionCall {
+            name,
+            args,
+            filter_over,
+            ..
+        } = expr
+        {
+            let windowed = filter_over.over_clause.is_some();
+            choose_function_call(name, windowed, args, &context, dialect)?
         } else if let ast::Expr::Case {
             when_then_pairs,
             else_expr,
@@ -196,12 +203,13 @@ fn choose_case_type(
 /// replaces is renamed. Gives the type to cast the call to.
 fn choose_function_call(
     name: &mut ast::Name,
+    windowed: bool,
     args: &mut [Box<ast::Expr>],
     context: &ExprContext<'_, '_>,
     dialect: &dyn Dialect,
 ) -> Result<Option<ast::Type>> {
     let env = context.type_env();
-    let choice = dialect.choose_function(name.as_str(), &|| {
+    let choice = dialect.choose_function(name.as_str(), windowed, &|| {
         args.iter()
             .map(|arg| operand_type(arg, &env, OperandType::Unnamed))
             .collect()
