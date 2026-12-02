@@ -24,7 +24,7 @@ use crate::{
     },
     types::KeyInfo,
     types::SeekOp,
-    util::exprs_are_equivalent,
+    util::{exprs_are_equivalent, predicate_terms_are_equivalent},
     vdbe::{
         affinity::{self, Affinity},
         builder::{CursorKey, CursorType, ProgramBuilder, Subroutine},
@@ -3900,7 +3900,11 @@ impl JoinedTable {
             // `(c > 0) = 1`.
             let matches_where_clause = usage.only_proves_partial_index
                 && index.where_clause.as_ref().is_some_and(|idx_where_clause| {
-                    exprs_are_equivalent(idx_where_clause, &usage.normalized_expr)
+                    predicate_terms_are_equivalent(
+                        idx_where_clause,
+                        &usage.normalized_expr,
+                        self.columns(),
+                    )
                 });
 
             let index_key_covers_columns = !usage.may_be_null_row
