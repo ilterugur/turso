@@ -15,6 +15,7 @@ mod name;
 mod numeric_operators;
 mod oid;
 mod oid_alias;
+mod operator_function;
 mod regclass;
 mod regtype;
 mod uuid;
