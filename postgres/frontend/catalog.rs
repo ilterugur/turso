@@ -582,7 +582,7 @@ impl Dialect for PostgresDialect {
         DropColumnInTableForeignKey::DropConstraint
     }
 
-    fn mod_of_integers_is_integer(&self) -> bool {
+    fn exact_remainder(&self) -> bool {
         true
     }
 
