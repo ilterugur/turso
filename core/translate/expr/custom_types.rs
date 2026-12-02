@@ -1076,6 +1076,27 @@ pub(crate) fn emit_constraint_values_decode(
     table: &BTreeTable,
     info: &mut ConstraintInfo,
 ) -> Result<()> {
+    emit_constraint_values_output(program, resolver, table, info, true)
+}
+
+/// Like `emit_constraint_values_decode`, for values that are already
+/// decoded: only the output conversion runs.
+pub(crate) fn emit_decoded_constraint_values_output(
+    program: &mut ProgramBuilder,
+    resolver: &Resolver,
+    table: &BTreeTable,
+    info: &mut ConstraintInfo,
+) -> Result<()> {
+    emit_constraint_values_output(program, resolver, table, info, false)
+}
+
+fn emit_constraint_values_output(
+    program: &mut ProgramBuilder,
+    resolver: &Resolver,
+    table: &BTreeTable,
+    info: &mut ConstraintInfo,
+    values_are_encoded: bool,
+) -> Result<()> {
     if !resolver.catalog.dialect.constraint_errors_show_values() {
         return Ok(());
     }
@@ -1090,21 +1111,28 @@ pub(crate) fn emit_constraint_values_decode(
         };
         let column_type = expr_type::column_type(column, table.is_strict, resolver.schema());
         let scalar_output = column_type.output(resolver.schema());
-        if !column.is_array()
-            && scalar_output.is_none()
-            && !resolver.schema().column_has_decode(column, table.is_strict)
-        {
+        let decodes = values_are_encoded
+            && (column.is_array() || resolver.schema().column_has_decode(column, table.is_strict));
+        if !column.is_array() && scalar_output.is_none() && !decodes {
             continue;
         }
         let decoded_reg = program.alloc_register();
-        emit_column_expression_form(
-            program,
-            info.violation_regs[i],
-            decoded_reg,
-            column,
-            table.is_strict,
-            resolver,
-        )?;
+        if decodes {
+            emit_column_expression_form(
+                program,
+                info.violation_regs[i],
+                decoded_reg,
+                column,
+                table.is_strict,
+                resolver,
+            )?;
+        } else {
+            program.emit_insn(Insn::Copy {
+                src_reg: info.violation_regs[i],
+                dst_reg: decoded_reg,
+                extra_amount: 0,
+            });
+        }
         if column.is_array() {
             program.emit_insn(Insn::ArrayDecode {
                 reg: decoded_reg,
