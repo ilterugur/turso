@@ -290,6 +290,7 @@ pub(crate) fn untyped_values_type<'e>(
         | ExprType::Null
         | ExprType::Unknown
         | ExprType::RowValue
+        | ExprType::Record { .. }
         | ExprType::NotKnownYet => {
             refuse_two_custom_types(values, &env)?;
             Ok(None)
@@ -313,6 +314,7 @@ fn refuse_two_custom_types<'e>(
             | ExprType::Null
             | ExprType::Unknown
             | ExprType::RowValue
+            | ExprType::Record { .. }
             | ExprType::NotKnownYet => continue,
         };
         match &seen {
@@ -493,6 +495,7 @@ fn untyped_operands_read_as(
         | ExprType::Null
         | ExprType::Unknown
         | ExprType::RowValue
+        | ExprType::Record { .. }
         // `value` in a type's ENCODE, DECODE or CHECK, which is compiled
         // without its type.
         | ExprType::NotKnownYet => return Ok(None),
