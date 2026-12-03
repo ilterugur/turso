@@ -920,7 +920,7 @@ fn parenthesized(expr: ast::Expr) -> ast::Expr {
 }
 
 /// The expression of `SELECT <expr>` without FROM or any other clause.
-fn single_value_of(select: &ast::Select) -> Option<&ast::Expr> {
+pub(crate) fn single_value_of(select: &ast::Select) -> Option<&ast::Expr> {
     if select.with.is_some()
         || !select.body.compounds.is_empty()
         || !select.order_by.is_empty()

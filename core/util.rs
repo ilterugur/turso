@@ -1883,6 +1883,7 @@ fn visit_trigger_cmd<V: AstVisitor>(cmd: &ast::TriggerCmd, visitor: &mut V) -> R
             }
         }
         ast::TriggerCmd::Select(select) => visit_select(select, visitor)?,
+        ast::TriggerCmd::Assign { value, .. } => visit_expr_with_subqueries(value, visitor)?,
     }
     Ok(())
 }
