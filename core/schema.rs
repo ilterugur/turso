@@ -663,7 +663,7 @@ impl TypeDef {
     }
 
     /// The kind of value the type reads as. STRUCT and UNION values are blobs.
-    pub(crate) fn value_type(&self) -> BuiltinType {
+    pub fn value_type(&self) -> BuiltinType {
         self.kinds().read
     }
 
@@ -9727,7 +9727,7 @@ mod tests {
             expr: &crate::ast::Expr,
             typer: &crate::dialect::ExprTyper,
         ) -> crate::dialect::ExprType {
-            crate::dialect::sqlite_type_of(expr, typer)
+            crate::translate::expr::expr_type::sqlite_type_of_for_tests(expr, typer)
         }
 
         fn name(&self) -> &'static str {

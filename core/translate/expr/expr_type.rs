@@ -106,7 +106,7 @@ impl BuiltinType {
 }
 
 impl ExprType {
-    pub(crate) fn array(element: ExprType, dimensions: u32) -> Self {
+    pub fn array(element: ExprType, dimensions: u32) -> Self {
         match element {
             _ if dimensions == 0 => element,
             Self::Array {
@@ -148,7 +148,7 @@ impl ExprType {
         }
     }
 
-    pub(crate) fn is_array(&self) -> bool {
+    pub fn is_array(&self) -> bool {
         matches!(self, Self::Array { .. })
     }
 
@@ -159,7 +159,7 @@ impl ExprType {
     }
 
     /// Whether nothing declares the type of this array element.
-    fn is_unknown_element(&self) -> bool {
+    pub fn is_unknown_element(&self) -> bool {
         matches!(
             self,
             Self::Builtin(BuiltinType::Any)
@@ -222,7 +222,7 @@ impl std::fmt::Display for ExprType {
 
 /// Type names are unique within a schema, so two definitions with the same name
 /// are the same type.
-pub(crate) fn same_type_def(a: &TypeDef, b: &TypeDef) -> bool {
+pub fn same_type_def(a: &TypeDef, b: &TypeDef) -> bool {
     a.name.eq_ignore_ascii_case(&b.name)
 }
 
@@ -376,13 +376,79 @@ impl ExprTyper<'_, '_> {
     pub fn schema(&self) -> &Schema {
         self.env.schema()
     }
+
+    /// The function that a call of `name` with `arg_count` arguments runs.
+    pub fn resolve_function(&self, name: &str, arg_count: usize) -> Result<Option<Func>> {
+        self.env.resolve_function(name, arg_count)
+    }
+
+    /// Whether the expression is read in a statement that is being translated.
+    pub fn in_statement(&self) -> bool {
+        self.env.resolver().is_some()
+    }
+
+    /// The type of column `column` of the table `table`, when the table is
+    /// among the tables of the statement or is the table being written.
+    pub fn column_reference_type(
+        &self,
+        table: ast::TableInternalId,
+        column: usize,
+    ) -> Option<ExprType> {
+        column_reference_type(table, column, self.env)
+    }
+
+    /// The custom type of a column read, or of a register or parameter that
+    /// holds a decoded column value.
+    pub fn column_custom_type(&self, expr: &ast::Expr) -> Option<ExprType> {
+        column_custom_type(expr, self.env).map(|ty| ExprType::Custom {
+            type_def: ty.type_def,
+            params: ty.params,
+        })
+    }
+
+    /// The type of a register that stands for a column and holds its stored form.
+    pub fn register_column_type(&self, expr: &ast::Expr) -> Option<ExprType> {
+        register_column_type(expr, self.env)
+    }
+
+    /// The type of result column `column` of the row-value subquery `subquery_id`.
+    pub fn row_value_subquery_type(
+        &self,
+        subquery_id: ast::TableInternalId,
+        column: usize,
+    ) -> Option<ExprType> {
+        let subquery = self.env.resolver()?.row_value_subqueries.get(subquery_id)?;
+        Some(subquery.column(column)?.expr_type.clone())
+    }
+
+    /// The type of a name that is not bound to a column.
+    pub fn name_type(&self, name: &str) -> ExprType {
+        self.env.name_type(name)
+    }
+
+    /// The type that the SQLite affinity of `expr` gives it.
+    pub fn affinity_type(&self, expr: &ast::Expr) -> ExprType {
+        affinity_type(expr, self.env)
+    }
+
+    /// The type that the function of a custom type's operator returns for the
+    /// operator expression `expr` on operands of these types. `None` when no
+    /// such function runs it.
+    pub fn operator_call_result(
+        &self,
+        expr: &ast::Expr,
+        types: &[ExprType],
+    ) -> Result<Option<ast::Type>> {
+        Ok(find_operator_call(expr, types, self.env)?.map(|call| call.result))
+    }
 }
 
-/// The type of `expr` by the rules of SQLite.
-pub fn sqlite_type_of(expr: &ast::Expr, typer: &ExprTyper) -> ExprType {
+#[cfg(test)]
+pub(crate) fn sqlite_type_of_for_tests(expr: &ast::Expr, typer: &ExprTyper) -> ExprType {
     sqlite_rules(without_wrappers(expr), typer.env)
 }
 
+// FIXME: This copy of the typing rules of SQLite types only the body of a CREATE TYPE, and goes with DECODE.
 /// The type of `expr` by the rules of SQLite. `expr` has no wrappers (see
 /// [without_wrappers]).
 fn sqlite_rules(expr: &ast::Expr, env: &TypeEnv) -> ExprType {
@@ -785,7 +851,7 @@ fn table_column_type(table: &Table, column: &Column, env: &TypeEnv) -> ExprType 
 }
 
 /// The type of a struct field or union variant, as declared in CREATE TYPE.
-fn field_type(
+pub fn field_type(
     base: &ExprType,
     resolution: &ast::FieldAccessResolution,
     schema: &Schema,
@@ -864,7 +930,7 @@ pub(crate) fn column_type(column: &Column, is_strict: bool, schema: &Schema) -> 
     ExprType::array(scalar, column.array_dimensions())
 }
 
-fn cast_type(type_name: &ast::Type, schema: &Schema) -> ExprType {
+pub fn cast_type(type_name: &ast::Type, schema: &Schema) -> ExprType {
     let name = crate::util::dequote(&type_name.name);
     let scalar = match custom_cast_target(&name, type_name, schema) {
         Some(custom) => custom,
@@ -984,7 +1050,7 @@ fn binary_type(
 }
 
 /// The array that a value of `ty` is when its type has arrays as values, else `ty`.
-pub(crate) fn array_valued_type(ty: ExprType, schema: &Schema) -> ExprType {
+pub fn array_valued_type(ty: ExprType, schema: &Schema) -> ExprType {
     let ExprType::Custom { type_def, .. } = &ty else {
         return ty;
     };
@@ -1313,7 +1379,7 @@ fn result_type(result_type: ResultType, args: &[Box<ast::Expr>], env: &TypeEnv) 
 
 /// The arguments of `iif(c1, v1, c2, v2, ..., else)` that it may return:
 /// every second one from the second on, and a last one without a condition.
-pub(crate) fn iif_values(args: &[Box<ast::Expr>]) -> impl Iterator<Item = &Box<ast::Expr>> + Clone {
+pub fn iif_values(args: &[Box<ast::Expr>]) -> impl Iterator<Item = &Box<ast::Expr>> + Clone {
     let has_else = args.len() % 2 == 1;
     args.iter()
         .enumerate()
@@ -1323,7 +1389,7 @@ pub(crate) fn iif_values(args: &[Box<ast::Expr>]) -> impl Iterator<Item = &Box<a
 
 /// The arguments of `lag(x, n, default)` that the result is one of: x and the
 /// default.
-pub(crate) fn first_and_third_arguments(
+pub fn first_and_third_arguments(
     args: &[Box<ast::Expr>],
 ) -> impl Iterator<Item = &Box<ast::Expr>> + Clone {
     args.iter()
@@ -1690,7 +1756,7 @@ fn read_type_unless_exact_numbers(ty: ExprType) -> ExprType {
     }
 }
 
-fn is_domain(ty: &ExprType) -> bool {
+pub fn is_domain(ty: &ExprType) -> bool {
     matches!(ty, ExprType::Custom { type_def, .. } if type_def.is_domain)
 }
 
@@ -1717,7 +1783,7 @@ pub(crate) fn name_without_domains(ty: ExprType, schema: &Schema) -> String {
 /// The type a domain is based on, without parameters: the first custom type
 /// under the domain, or the built-in type it reads as. Other types are
 /// returned unchanged.
-pub(crate) fn without_domain(ty: ExprType, schema: &Schema) -> ExprType {
+pub fn without_domain(ty: ExprType, schema: &Schema) -> ExprType {
     let ExprType::Custom { type_def, .. } = &ty else {
         return ty;
     };

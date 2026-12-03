@@ -62,7 +62,7 @@ impl Dialect for TestDialect {
         expr: &turso_core::ast::Expr,
         typer: &turso_core::dialect::ExprTyper,
     ) -> turso_core::dialect::ExprType {
-        turso_core::dialect::sqlite_type_of(expr, typer)
+        turso_sqlite::sqlite_type_of(expr, typer)
     }
 
     fn name(&self) -> &'static str {
@@ -177,7 +177,7 @@ impl Dialect for StrictTestDialect {
         expr: &turso_core::ast::Expr,
         typer: &turso_core::dialect::ExprTyper,
     ) -> turso_core::dialect::ExprType {
-        turso_core::dialect::sqlite_type_of(expr, typer)
+        turso_sqlite::sqlite_type_of(expr, typer)
     }
 
     fn name(&self) -> &'static str {
@@ -575,7 +575,7 @@ impl Dialect for NoFunctionsDialect {
         expr: &turso_core::ast::Expr,
         typer: &turso_core::dialect::ExprTyper,
     ) -> turso_core::dialect::ExprType {
-        turso_core::dialect::sqlite_type_of(expr, typer)
+        turso_sqlite::sqlite_type_of(expr, typer)
     }
 
     fn name(&self) -> &'static str {
@@ -652,7 +652,7 @@ impl Dialect for ShoutingUpperDialect {
         expr: &turso_core::ast::Expr,
         typer: &turso_core::dialect::ExprTyper,
     ) -> turso_core::dialect::ExprType {
-        turso_core::dialect::sqlite_type_of(expr, typer)
+        turso_sqlite::sqlite_type_of(expr, typer)
     }
 
     fn name(&self) -> &'static str {
@@ -763,7 +763,7 @@ impl Dialect for NoMinusForTextDialect {
         expr: &turso_core::ast::Expr,
         typer: &turso_core::dialect::ExprTyper,
     ) -> turso_core::dialect::ExprType {
-        turso_core::dialect::sqlite_type_of(expr, typer)
+        turso_sqlite::sqlite_type_of(expr, typer)
     }
 
     fn name(&self) -> &'static str {
@@ -1570,7 +1570,7 @@ impl Dialect for NamespacesAndOwnBuilderDialect {
         expr: &turso_core::ast::Expr,
         typer: &turso_core::dialect::ExprTyper,
     ) -> turso_core::dialect::ExprType {
-        turso_core::dialect::sqlite_type_of(expr, typer)
+        turso_sqlite::sqlite_type_of(expr, typer)
     }
 
     fn name(&self) -> &'static str {
@@ -1986,7 +1986,7 @@ impl Dialect for RustTypesDialect {
         expr: &turso_core::ast::Expr,
         typer: &turso_core::dialect::ExprTyper,
     ) -> turso_core::dialect::ExprType {
-        turso_core::dialect::sqlite_type_of(expr, typer)
+        turso_sqlite::sqlite_type_of(expr, typer)
     }
 
     fn name(&self) -> &'static str {
@@ -2283,7 +2283,7 @@ impl<C: turso_core::Catalog + 'static> Dialect for DialectWithCatalog<C> {
         expr: &turso_core::ast::Expr,
         typer: &turso_core::dialect::ExprTyper,
     ) -> turso_core::dialect::ExprType {
-        turso_core::dialect::sqlite_type_of(expr, typer)
+        turso_sqlite::sqlite_type_of(expr, typer)
     }
 
     fn name(&self) -> &'static str {
@@ -2589,6 +2589,14 @@ fn the_catalog_gets_a_new_schema_and_a_dropped_schema() {
 struct DialectThatKeepsNan;
 
 impl Dialect for DialectThatKeepsNan {
+    fn type_of(
+        &self,
+        expr: &turso_core::ast::Expr,
+        typer: &turso_core::dialect::ExprTyper,
+    ) -> turso_core::dialect::ExprType {
+        turso_sqlite::sqlite_type_of(expr, typer)
+    }
+
     fn name(&self) -> &'static str {
         "nan-test"
     }
@@ -2948,6 +2956,14 @@ impl Type for Labelled {
 struct LabelledDialect(TypeOrdering);
 
 impl Dialect for LabelledDialect {
+    fn type_of(
+        &self,
+        expr: &turso_core::ast::Expr,
+        typer: &turso_core::dialect::ExprTyper,
+    ) -> turso_core::dialect::ExprType {
+        turso_sqlite::sqlite_type_of(expr, typer)
+    }
+
     fn name(&self) -> &'static str {
         "labelled"
     }
