@@ -13773,6 +13773,9 @@ pub fn op_offset_limit(
 // this cursor may be reused for next insert
 // Update: tablemoveto is used to travers on not exists, on insert depending on flags if nonseek it traverses again.
 // If not there might be some optimizations obviously.
+/// The root page of the schema table, `sqlite_schema`.
+const SQLITE_SCHEMA_ROOT_PAGE: i64 = 1;
+
 pub fn op_open_write(
     program: &Program,
     state: &mut ProgramState,
@@ -13791,6 +13794,17 @@ pub fn op_open_write(
     invalidate_deferred_seeks_for_cursor(state, *cursor_id);
     if connection.is_readonly(*db) {
         return Err(LimboError::ReadOnly.into());
+    }
+    // A loop can run this instruction again while its cursor is still open
+    // on the same root page, as the insert loop of `INSERT INTO t SELECT`
+    // does for each row. The instruction then keeps the cursor and uses
+    // neither the pager nor the MVCC store. Only the main database takes
+    // this path, because for it the two lookups below cannot fail and
+    // change nothing.
+    if *db == crate::MAIN_DB_ID && open_write_keeps_cursor(state, *cursor_id, root_page) {
+        state.cursor_databases[*cursor_id] = Some(*db);
+        state.pc += 1;
+        return Ok(InsnFunctionStepResult::Step);
     }
     let pager = connection.get_pager_from_database_index(db)?;
     let mv_store = connection.mv_store_for_db(*db);
@@ -13829,8 +13843,6 @@ pub fn op_open_write(
             }
         },
     };
-
-    const SQLITE_SCHEMA_ROOT_PAGE: i64 = 1;
 
     if root_page == SQLITE_SCHEMA_ROOT_PAGE {
         if let Some(mv_store) = mv_store.as_ref() {
@@ -13994,6 +14006,31 @@ pub fn op_copy(
 /// reopen that same slot for the write phase. If the stale deferred seek
 /// survives, the first Column/RowId read in the write loop can jump back to the
 /// collection-phase index cursor and read the wrong row.
+/// Whether OpenWrite keeps the cursor that is open in `cursor_id`: the
+/// cursor is a B-tree cursor on `root_page`, and `root_page` is not the root
+/// page of the schema table, whose OpenWrite can also upgrade an MVCC
+/// transaction. These are the conditions under which [op_open_write] reuses
+/// the cursor.
+fn open_write_keeps_cursor(
+    state: &ProgramState,
+    cursor_id: usize,
+    root_page: &RegisterOrLiteral<crate::vdbe::PageIdx>,
+) -> bool {
+    let root_page = match root_page {
+        RegisterOrLiteral::Literal(lit) => *lit,
+        RegisterOrLiteral::Register(reg) => match state.registers[*reg].get_value() {
+            Value::Numeric(Numeric::Integer(val)) => *val,
+            _ => return false,
+        },
+    };
+    root_page != SQLITE_SCHEMA_ROOT_PAGE
+        && match state.cursors.get(cursor_id) {
+            Some(Some(Cursor::BTree(btree_cursor, ..))) => btree_cursor.root_page() == root_page,
+            Some(Some(Cursor::Dyn(btree_cursor, ..))) => btree_cursor.root_page() == root_page,
+            _ => false,
+        }
+}
+
 fn invalidate_deferred_seeks_for_cursor(state: &mut ProgramState, cursor_id: usize) {
     for deferred_seek in &mut state.deferred_seeks {
         if let Some(ds) = deferred_seek {
