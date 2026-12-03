@@ -7,7 +7,9 @@ use crate::namespace::{NamespaceId, NamespaceRef};
 use crate::schema::ColumnLayout;
 use crate::security::permission::Object;
 use crate::translate::collate::CollationSeq;
-use crate::translate::emitter::new_values::{emit_input_conversion, StatementValues};
+use crate::translate::emitter::new_values::{
+    emit_input_conversion, emit_type_modifiers, StatementValues,
+};
 use crate::translate::emitter::RegisterColumn;
 use crate::translate::emitter::{
     emit_index_column_value_old_image, emit_partial_index_where_old_image, gencol,
@@ -1255,14 +1257,30 @@ fn emit_new_row_for_before_triggers(
         dst_reg: new_first_col_reg,
         extra_amount: insertion.num_non_virtual_cols - 1,
     });
+    let layout = table.column_layout()?;
     emit_input_conversion(
         program,
         resolver,
         table,
         new_first_col_reg,
-        &table.column_layout()?,
+        &layout,
         StatementValues::of_insert(program),
         &[],
+    )?;
+    let given_columns: ColumnMask = table
+        .columns()
+        .iter()
+        .enumerate()
+        .filter(|(_, column)| !column.is_generated())
+        .map(|(index, _)| index)
+        .try_collect()?;
+    emit_type_modifiers(
+        program,
+        resolver,
+        table,
+        new_first_col_reg,
+        &layout,
+        &given_columns,
     )?;
 
     let new_registers: Vec<usize> = insertion

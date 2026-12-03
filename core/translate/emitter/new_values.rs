@@ -3,7 +3,10 @@ use std::num::NonZeroUsize;
 use crate::ast;
 use crate::dialect::{CastContext, CastDecision, CastSource};
 use crate::schema::{BTreeTable, Column, ColumnLayout};
-use crate::translate::expr::{translate_expr_no_constant_opt, NoConstantOptReason};
+use crate::translate::expr::{
+    emit_custom_type_decode_columns, emit_custom_type_encode_columns,
+    translate_expr_no_constant_opt, NoConstantOptReason,
+};
 use crate::translate::plan::ColumnMask;
 use crate::vdbe::affinity::Affinity;
 use crate::vdbe::insn::Insn;
@@ -155,12 +158,64 @@ pub(crate) fn emit_value_conversion(
         StatementValues::Only(&column),
         &[],
     )?;
+    emit_type_modifiers(program, resolver, table, row_start, &layout, &column)?;
     program.emit_insn(Insn::Copy {
         src_reg: value_reg,
         dst_reg: reg,
         extra_amount: 0,
     });
     Ok(())
+}
+
+/// Applies the type modifiers of the columns of `table` in `columns`, such as
+/// the scale of `numeric(10, 2)` or the length of `varchar(3)`, to the values
+/// of the row of registers at `start_reg`. The values are as the user sees
+/// them, and stay so: ENCODE runs the COERCE of the type modifier, and DECODE
+/// gives the value back.
+///
+/// PostgreSQL applies the type modifier when it converts a value to the type
+/// of its column, so a BEFORE trigger reads the value that the row stores.
+/// The statement converts the values to the types of the columns first.
+pub(crate) fn emit_type_modifiers(
+    program: &mut ProgramBuilder,
+    resolver: &Resolver,
+    table: &BTreeTable,
+    start_reg: usize,
+    layout: &ColumnLayout,
+    columns: &ColumnMask,
+) -> Result<()> {
+    if !table.is_strict {
+        return Ok(());
+    }
+    let mut modified = ColumnMask::default();
+    for index in columns.iter() {
+        let column = &table.columns()[index];
+        // An array column is left out: the statement applies the type
+        // modifier of its elements when it encodes the row.
+        if !column.ty_params.is_empty() && !column.is_array() {
+            modified.set(index)?;
+        }
+    }
+    if modified.is_empty() {
+        return Ok(());
+    }
+    emit_custom_type_encode_columns(
+        program,
+        resolver,
+        table.columns(),
+        start_reg,
+        Some(&modified),
+        table.name.as_str(),
+        layout,
+    )?;
+    emit_custom_type_decode_columns(
+        program,
+        resolver,
+        table.columns(),
+        start_reg,
+        Some(&modified),
+        layout,
+    )
 }
 
 /// Converts the value in `reg` to the type of `column` as the dialect does a

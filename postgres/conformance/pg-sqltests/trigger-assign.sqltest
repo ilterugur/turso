@@ -329,11 +329,9 @@ expect {
 expect @tursopg error {
 }
 
-# PostgreSQL rounds a SET value to the scale of its numeric column before
-# the BEFORE triggers run. tursopg rounds it only when it writes the row, so
-# the trigger reads 1.555.
+# The type modifier of a column applies to a value before the BEFORE
+# triggers run: the trigger reads 1.56, not 1.555.
 @setup test_assign
-@compat-gap "type:numeric"
 test update-trigger-reads-rounded-numeric {
     CREATE TABLE t (a int, n numeric(10, 2));
     INSERT INTO t VALUES (1, 1);
@@ -344,8 +342,42 @@ test update-trigger-reads-rounded-numeric {
 expect {
     3.12
 }
-expect @tursopg {
-    3.11
+
+@setup test_assign
+test insert-trigger-reads-rounded-numeric {
+    CREATE TABLE t (a int, n numeric(10, 2));
+    CREATE TRIGGER t_double_n BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION test_assign('n', 'new.n * 2');
+    INSERT INTO t VALUES (1, 1.555);
+    SELECT n FROM t;
+}
+expect {
+    3.12
+}
+
+# An assignment applies the type modifier too, so the next assignment reads
+# the rounded value.
+@setup test_assign
+test assignment-rounds-numeric {
+    CREATE TABLE t (a int, n numeric(10, 2), m numeric(10, 2));
+    CREATE TRIGGER t_set BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION test_assign('n', '1.555', 'm', 'new.n * 2');
+    INSERT INTO t (a) VALUES (1);
+    SELECT n, m FROM t;
+}
+expect {
+    1.56|3.12
+}
+
+# A SET value that is too long for its column fails before the trigger runs,
+# so the trigger cannot make it shorter.
+@setup test_assign
+test update-checks-length-before-trigger {
+    CREATE TABLE t (a int, v varchar(3));
+    INSERT INTO t VALUES (1, 'a');
+    CREATE TRIGGER t_cut_v BEFORE UPDATE ON t FOR EACH ROW EXECUTE FUNCTION test_assign('v', 'substr(new.v, 1, 2)');
+    UPDATE t SET v = 'abcdef';
+}
+@sqlstate 22001
+expect error {
 }
 
 # tursopg cannot set the rowid of a row in a trigger. PostgreSQL sets the key.
