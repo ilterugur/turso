@@ -367,6 +367,7 @@ impl PostgreSQLTranslator {
                         filter_clause: None,
                         over_clause: None,
                     },
+                    schema_expr: Default::default(),
                 }),
                 offset: None,
             }),
@@ -1036,6 +1037,7 @@ impl PostgreSQLTranslator {
                 filter_clause: None,
                 over_clause: None,
             },
+            schema_expr: Default::default(),
         }
     }
 
@@ -3092,6 +3094,7 @@ impl PostgreSQLTranslator {
                     filter_clause: None,
                     over_clause: None,
                 },
+                schema_expr: Default::default(),
             };
             let cast = ast::Expr::Cast {
                 expr: Box::new(call),
@@ -3863,6 +3866,7 @@ impl PostgreSQLTranslator {
                         filter_clause: None,
                         over_clause: None,
                     },
+                    schema_expr: Default::default(),
                 })
             }
             Some(pg_query::protobuf::node::Node::MinMaxExpr(minmax)) => {
@@ -3887,6 +3891,7 @@ impl PostgreSQLTranslator {
                         filter_clause: None,
                         over_clause: None,
                     },
+                    schema_expr: Default::default(),
                 })
             }
             Some(pg_query::protobuf::node::Node::SqlvalueFunction(svf)) => {
@@ -3976,6 +3981,7 @@ impl PostgreSQLTranslator {
                             filter_clause: None,
                             over_clause: None,
                         },
+                        schema_expr: Default::default(),
                     }),
                     Ok(SqlValueFunctionOp::SvfopCurrentCatalog) => Ok(ast::Expr::FunctionCall {
                         name: exact_name("current_database"),
@@ -3987,6 +3993,7 @@ impl PostgreSQLTranslator {
                             filter_clause: None,
                             over_clause: None,
                         },
+                        schema_expr: Default::default(),
                     }),
                     _ => Err(ParseError::sqlstate(
                         SQLSTATE_FEATURE_NOT_SUPPORTED,
@@ -4016,6 +4023,7 @@ impl PostgreSQLTranslator {
                         filter_clause: None,
                         over_clause: None,
                     },
+                    schema_expr: Default::default(),
                 })
             }
             Some(pg_query::protobuf::node::Node::AIndirection(indirection)) => {
@@ -4058,6 +4066,7 @@ impl PostgreSQLTranslator {
                                         filter_clause: None,
                                         over_clause: None,
                                     },
+                                    schema_expr: Default::default(),
                                 };
                             } else {
                                 // Subscript: expr[index] → array_element(expr, index)
@@ -4075,6 +4084,7 @@ impl PostgreSQLTranslator {
                                         filter_clause: None,
                                         over_clause: None,
                                     },
+                                    schema_expr: Default::default(),
                                 };
                             }
                         }
@@ -4239,6 +4249,7 @@ impl PostgreSQLTranslator {
                         filter_clause: None,
                         over_clause: None,
                     },
+                    schema_expr: Default::default(),
                 })
             }
             AExprKind::AexprSimilar => {
@@ -4537,6 +4548,7 @@ impl PostgreSQLTranslator {
                         filter_clause: None,
                         over_clause: None,
                     },
+                    schema_expr: Default::default(),
                 });
             }
             _ => {
@@ -4603,6 +4615,7 @@ impl PostgreSQLTranslator {
                 filter_clause: None,
                 over_clause: None,
             },
+            schema_expr: Default::default(),
         })
     }
     fn translate_in_expr(
@@ -4724,6 +4737,7 @@ impl PostgreSQLTranslator {
                 filter_clause: None,
                 over_clause: None,
             },
+            schema_expr: Default::default(),
         };
         Ok(if not {
             ast::Expr::Unary(ast::UnaryOperator::Not, Box::new(call))
@@ -4912,6 +4926,7 @@ impl PostgreSQLTranslator {
             return Ok(ast::Expr::FunctionCallStar {
                 name: exact_name(func_name),
                 filter_over,
+                schema_expr: Default::default(),
             });
         }
 
@@ -5046,6 +5061,7 @@ impl PostgreSQLTranslator {
             order_by,
             within_group,
             filter_over,
+            schema_expr: Default::default(),
         })
     }
 
@@ -5446,6 +5462,7 @@ impl PostgreSQLTranslator {
                 filter_clause: None,
                 over_clause: None,
             },
+            schema_expr: Default::default(),
         };
 
         ast::Expr::Subquery(Box::new(ast::Select {
@@ -6480,6 +6497,7 @@ fn row_number() -> ast::Expr {
                 frame_clause: None,
             }))),
         },
+        schema_expr: Default::default(),
     })
 }
 
@@ -7808,6 +7826,7 @@ fn role_function(name: &str) -> ast::Expr {
             filter_clause: None,
             over_clause: None,
         },
+        schema_expr: Default::default(),
     }
 }
 
@@ -8016,6 +8035,7 @@ fn json_type(args: Vec<Box<ast::Expr>>) -> ast::Expr {
             filter_clause: None,
             over_clause: None,
         },
+        schema_expr: Default::default(),
     }
 }
 
@@ -8049,6 +8069,7 @@ fn json_type_or_raise(
                 filter_clause: None,
                 over_clause: None,
             },
+            schema_expr: Default::default(),
         })),
         when_then_pairs: std::iter::once((expected_type, Box::new(value)))
             .chain(
@@ -10689,6 +10710,7 @@ fn function_call(name: &str, args: Vec<ast::Expr>) -> ast::Expr {
             filter_clause: None,
             over_clause: None,
         },
+        schema_expr: Default::default(),
     }
 }
 

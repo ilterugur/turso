@@ -165,6 +165,7 @@ pub(crate) fn enum_encode(type_name: &str, values: &[EnumValue]) -> ast::Expr {
             filter_clause: None,
             over_clause: None,
         },
+        schema_expr: Default::default(),
     };
     case_of_value(
         values

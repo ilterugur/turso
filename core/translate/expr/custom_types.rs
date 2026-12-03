@@ -570,7 +570,6 @@ pub(crate) fn emit_dml_expr_index_value(
         column_regs,
         rowid_reg,
         table,
-        SelfReference::IndexExpression,
         |program| {
             translate_expr(program, None, expr, dest_reg, resolver)?;
             Ok(())
@@ -601,7 +600,6 @@ pub(crate) fn emit_dml_partial_index_where(
         column_regs,
         rowid_reg,
         table,
-        SelfReference::PartialIndexWhere,
         |program| {
             emit_schema_condition_flag(
                 program,
@@ -614,9 +612,8 @@ pub(crate) fn emit_dml_partial_index_where(
     )
 }
 
-/// Runs `emit` with the columns of an expression of `kind` reading the row
-/// in `column_regs` and `rowid_reg`, and with its calls marked as calls in
-/// an expression of `kind`.
+/// Runs `emit` with the columns of a schema expression reading the row in
+/// `column_regs` and `rowid_reg`.
 #[allow(clippy::too_many_arguments)]
 fn with_dml_row(
     program: &mut ProgramBuilder,
@@ -625,7 +622,6 @@ fn with_dml_row(
     column_regs: &[usize],
     rowid_reg: usize,
     table: &Arc<BTreeTable>,
-    kind: SelfReference,
     emit: impl FnOnce(&mut ProgramBuilder) -> Result<()>,
 ) -> Result<()> {
     let pairs = columns.iter().zip(column_regs.iter().copied());
@@ -637,9 +633,7 @@ fn with_dml_row(
         ),
         table: Arc::clone(table),
     };
-    resolver.with_self_table_context(program, Some(&ctx), |program, _| {
-        program.with_pure_calls(kind, emit)
-    })
+    resolver.with_self_table_context(program, Some(&ctx), |program, _| emit(program))
 }
 
 /// Emit bytecode that turns a stored column value into the form expressions
