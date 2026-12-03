@@ -48,6 +48,52 @@ fn query_timeout_interrupts_long_running_query(tmp_db: TempDatabase) -> anyhow::
 }
 
 #[turso_macros::test]
+fn interrupt_stops_a_statement_that_waits_for_the_write_lock(
+    tmp_db: TempDatabase,
+) -> anyhow::Result<()> {
+    let writer = tmp_db.connect_limbo();
+    writer.execute("CREATE TABLE t(x INTEGER)")?;
+    writer.execute("BEGIN")?;
+    writer.execute("INSERT INTO t VALUES (1)")?;
+
+    let waiter = tmp_db.connect_limbo();
+    waiter.set_busy_timeout(Duration::from_secs(600));
+    let mut stmt = waiter.prepare("INSERT INTO t VALUES (2)")?;
+    let first_result = loop {
+        match stmt.step()? {
+            StepResult::IO => stmt._io().step()?,
+            result => break result,
+        }
+    };
+    assert!(
+        matches!(first_result, StepResult::Sleep { .. }),
+        "expected the statement to wait for the lock, got {first_result:?}"
+    );
+
+    waiter.interrupt();
+    // The statement stops at its next step, without waiting for the end of the backoff delay.
+    let result = loop {
+        match stmt.step()? {
+            StepResult::IO => stmt._io().step()?,
+            result => break result,
+        }
+    };
+    assert!(
+        matches!(result, StepResult::Interrupt),
+        "expected interrupt, got {result:?}"
+    );
+
+    // The interrupt does not stay on the connection.
+    writer.execute("COMMIT")?;
+    waiter.execute("INSERT INTO t VALUES (3)")?;
+    assert_eq!(
+        limbo_exec_rows(&waiter, "SELECT x FROM t ORDER BY x"),
+        vec![vec![Value::Integer(1)], vec![Value::Integer(3)]]
+    );
+    Ok(())
+}
+
+#[turso_macros::test]
 fn query_timeout_allows_short_running_query(tmp_db: TempDatabase) -> anyhow::Result<()> {
     let conn = tmp_db.connect_limbo();
     conn.set_query_timeout(Duration::from_millis(10));

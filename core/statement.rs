@@ -716,6 +716,14 @@ impl Statement {
 
         self.arm_query_timeout_if_needed();
 
+        // An interrupt ends the wait for the lock. The step below runs the interrupt:
+        // the statement may not be stepped for a long time, and the periodic interrupt
+        // check of the interpreter does not count the instructions of a busy retry.
+        if self.busy_handler_state.is_some() && self.connection.is_interrupted() {
+            self.busy_handler_state = None;
+            self.state.interrupt();
+        }
+
         // If we're waiting for a busy handler timeout, check if we can proceed
         if let Some(busy_state) = self.busy_handler_state.as_ref() {
             let now = self.pager.io.current_time_monotonic();
