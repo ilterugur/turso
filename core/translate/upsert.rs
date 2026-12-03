@@ -1388,15 +1388,8 @@ pub fn emit_upsert(
 
         // Pass 1: compute the NEW key for every affected index and probe the
         // unique ones for conflicts, without modifying any index yet.
-        for (idx_name, _root, idx_cid) in &ctx.idx_cursors {
-            let idx_meta = resolver
-                .with_schema(ctx.namespace.database_id, |s| {
-                    s.get_index(ctx.namespace.id, table.name(), idx_name)
-                        .cloned()
-                })
-                .expect("index exists");
-
-            if !upsert_index_is_affected(table, &idx_meta, &directly_changed_cols, rowid_changed)? {
+        for (idx_meta, idx_cid) in &ctx.idx_cursors {
+            if !upsert_index_is_affected(table, idx_meta, &directly_changed_cols, rowid_changed)? {
                 continue; // skip untouched index completely
             }
             let k = idx_meta.columns.len();
@@ -1404,14 +1397,14 @@ pub fn emit_upsert(
             let before_pred_reg = eval_partial_pred_for_row_image(
                 program,
                 table,
-                &idx_meta,
+                idx_meta,
                 before,
                 ctx.conflict_rowid_reg,
                 resolver,
                 &layout,
             )?;
             let new_pred_reg = eval_partial_pred_for_row_image(
-                program, table, &idx_meta, new_start, new_rowid, resolver, &layout,
+                program, table, idx_meta, new_start, new_rowid, resolver, &layout,
             )?;
 
             // Skip key computation and probe if NEW predicate false/NULL:
@@ -1461,7 +1454,7 @@ pub fn emit_upsert(
                 start_reg: to_u32(ins),
                 count: to_u32(k + 1),
                 dest_reg: to_u32(rec),
-                index_name: Some((*idx_name).clone()),
+                index_name: Some(idx_meta.name.as_str().to_string()),
                 affinity_str: None,
             });
 
@@ -1510,9 +1503,9 @@ pub fn emit_upsert(
                     collation: CollationSeq::for_internal_values(),
                 });
                 let bt = table.require_btree()?;
-                let description = format_unique_violation_desc(&bt, &idx_meta);
+                let description = format_unique_violation_desc(&bt, idx_meta);
                 let regs: Vec<usize> = (0..k).map(|i| ins + i).collect();
-                let mut constraint_info = ConstraintInfo::unique_index(&bt, &idx_meta, regs);
+                let mut constraint_info = ConstraintInfo::unique_index(&bt, idx_meta, regs);
                 emit_constraint_values_decode(program, resolver, &bt, &mut constraint_info)?;
                 let err_code = constraint_info.kind.sqlite_extended_result_code();
                 program.emit_insn(Insn::Halt {
@@ -1531,7 +1524,7 @@ pub fn emit_upsert(
 
             pending_rebuilds.push(PendingIndexRebuild {
                 idx_cid: *idx_cid,
-                idx_meta,
+                idx_meta: Arc::clone(idx_meta),
                 before_pred_reg,
                 new_pred_reg,
                 ins_start: ins,
