@@ -1215,8 +1215,9 @@ fn translate_function_call_expr(
         CollationSeq::BINARY
     };
     let func_ctx = FuncCtx {
+        pure_call: program.pure_call(),
         func,
-        arg_count: args_count,
+        arg_count: crate::vdbe::insn::to_u32(args_count),
         collation,
     };
     // Most functions evaluate their arguments into consecutive registers and
@@ -1281,7 +1282,7 @@ fn translate_function_call_expr(
             // Use shared function call helper
             let arg_registers: Vec<usize> = (regs..regs + total_count).collect();
             let func_ctx = FuncCtx {
-                arg_count: total_count,
+                arg_count: crate::vdbe::insn::to_u32(total_count),
                 ..func_ctx
             };
             emit_function_call(program, func_ctx, &arg_registers, target_register)?;
@@ -1837,6 +1838,25 @@ fn translate_function_call_expr(
                         crate::bail_parse_error!(
                             "likelihood() function must have exactly 2 arguments",
                         );
+                    }
+                    // The binder refuses a bad probability, but not in the
+                    // stored schema, so that the statements that do not
+                    // evaluate the call still work. SQLite refuses to open
+                    // such a schema. As main did, a CHECK constraint or an
+                    // index that has such a call fails when it is evaluated,
+                    // and a generated column keeps working.
+                    if matches!(
+                        program.pure_call(),
+                        Some(
+                            SelfReference::Check
+                                | SelfReference::IndexExpression
+                                | SelfReference::PartialIndexWhere
+                        )
+                    ) {
+                        if let Some(error) = super::binding::likelihood_probability_error(&args[1])
+                        {
+                            return Err(error);
+                        }
                     }
 
                     translate_expr(
