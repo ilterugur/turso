@@ -1,7 +1,7 @@
 use crate::alloc::TursoIteratorExt;
 use crate::ast::{self, TableInternalId};
 use crate::dialect::{
-    AccessStatement, AddColumn, AlterColumn, CatalogCmd, CmdContext, DropColumn,
+    AccessStatement, AddColumn, AlterColumn, CatalogCmd, CmdContext, Dialect, DropColumn,
     DropColumnInTableForeignKey, NewOwner, RenameColumn, RenameTable, RewrittenTrigger,
     RewrittenView, TempTriggerOfRenamedTable,
 };
@@ -1759,6 +1759,7 @@ pub fn translate_alter_table(
                     column_index,
                     resolver.schema(),
                     resolver.catalog.symbol_table,
+                    resolver.catalog.dialect.as_ref(),
                 )?;
             }
 
@@ -2226,6 +2227,7 @@ fn reject_change_of_indexed_column_order(
     column_index: usize,
     schema: &Schema,
     syms: &SymbolTable,
+    dialect: &dyn Dialect,
 ) -> Result<()> {
     let column_name = original_table.columns()[column_index]
         .name
@@ -2261,8 +2263,8 @@ fn reject_change_of_indexed_column_order(
                     .expect("expression index column must have an expression");
                 let mut renamed = expr.as_ref().clone();
                 rename_identifiers(&mut renamed, column_name, new_column_name);
-                expression_type_ordering(expr, original_table, schema, syms)?
-                    != expression_type_ordering(&renamed, rewritten_table, schema, syms)?
+                expression_type_ordering(expr, original_table, schema, syms, dialect)?
+                    != expression_type_ordering(&renamed, rewritten_table, schema, syms, dialect)?
             } else {
                 false
             };

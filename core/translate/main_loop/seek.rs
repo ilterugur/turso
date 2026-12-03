@@ -140,6 +140,7 @@ fn index_column_value_type(
                 &btree,
                 resolver.schema(),
                 resolver.catalog.symbol_table,
+                resolver.catalog.dialect.as_ref(),
             )
         }
         None => Ok(column_type(

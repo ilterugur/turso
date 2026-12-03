@@ -1,6 +1,6 @@
 use crate::alloc::{TryClone, TursoIteratorExt, TursoVecExt};
 use crate::ast::{self, Expr, QualifiedName, SortOrder, SortedColumn, TableInternalId};
-use crate::dialect::{CatalogCmd, CmdContext, CreateIndex, DropIndex};
+use crate::dialect::{CatalogCmd, CmdContext, CreateIndex, Dialect, DropIndex};
 use crate::error::SQLITE_CONSTRAINT_UNIQUE;
 use crate::function::Func;
 use crate::index_method::IndexMethodConfiguration;
@@ -263,6 +263,7 @@ pub fn translate_create_index(
             Some(&resolver.catalog),
             schema,
             resolver.catalog.symbol_table,
+            resolver.catalog.dialect.as_ref(),
         )
     })?;
 
@@ -1089,8 +1090,9 @@ pub fn resolve_sorted_columns(
     cols: &[SortedColumn],
     schema: &Schema,
     syms: &SymbolTable,
+    dialect: &dyn Dialect,
 ) -> crate::Result<crate::alloc::Vec<IndexColumn>> {
-    resolve_sorted_columns_with_catalog(table, cols, None, schema, syms)
+    resolve_sorted_columns_with_catalog(table, cols, None, schema, syms, dialect)
 }
 
 pub fn reject_explicit_nulls(cols: &[SortedColumn]) -> crate::Result<()> {
@@ -1112,6 +1114,7 @@ fn resolve_sorted_columns_with_catalog(
     resolver: Option<&CatalogContext>,
     schema: &Schema,
     syms: &SymbolTable,
+    dialect: &dyn Dialect,
 ) -> crate::Result<crate::alloc::Vec<IndexColumn>> {
     let mut resolved =
         <crate::alloc::Vec<_> as crate::alloc::TursoTryWithCapacityExt>::try_with_capacity_ext(
@@ -1154,7 +1157,7 @@ fn resolve_sorted_columns_with_catalog(
                 expr,
             }
         } else {
-            let ty = expression_type(unwrapped_expr, table, schema, syms)?;
+            let ty = expression_type(unwrapped_expr, table, schema, syms, dialect)?;
             if resolver.is_some() {
                 if let ExprType::Custom { type_def, .. } = &ty {
                     if schema.type_is_enum(type_def) {
@@ -1211,8 +1214,9 @@ pub(crate) fn expression_type_ordering(
     table: &BTreeTable,
     schema: &Schema,
     syms: &SymbolTable,
+    dialect: &dyn Dialect,
 ) -> crate::Result<Option<TypeOrdering>> {
-    let ty = expression_type(expr, table, schema, syms)?;
+    let ty = expression_type(expr, table, schema, syms, dialect)?;
     Ok(type_ordering(&ty, schema))
 }
 
@@ -1222,10 +1226,14 @@ pub(crate) fn expression_type(
     table: &BTreeTable,
     schema: &Schema,
     syms: &SymbolTable,
+    dialect: &dyn Dialect,
 ) -> crate::Result<ExprType> {
     let mut expr = expr.clone();
     crate::schema::resolve_gencol_expr_columns(&mut expr, None, table.columns())?;
-    Ok(type_of(&expr, &TypeEnv::over_table(table, schema, syms)))
+    Ok(type_of(
+        &expr,
+        &TypeEnv::over_table(table, schema, syms, dialect),
+    ))
 }
 
 /// Extracts collation sequence from an expression if it is a Collate expression.
