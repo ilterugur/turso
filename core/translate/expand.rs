@@ -1342,6 +1342,8 @@ fn add_join_group_table(
             plan: Box::new(subplan),
             columns,
             column_types,
+            // The source columns of the join keep the names.
+            renamed_columns: crate::alloc::vec![],
             parenthesized_join_columns: Some(join_columns),
             result_columns_start_reg: None,
             materialized_cursor_id: None,
