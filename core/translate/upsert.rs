@@ -694,6 +694,7 @@ pub fn emit_upsert(
             excluded_decoded_start,
             decoded_column_types.as_deref(),
             &layout,
+            &resolver.catalog,
         )?;
         emit_do_update_subqueries(
             program,
@@ -752,6 +753,7 @@ pub fn emit_upsert(
             excluded_decoded_start,
             decoded_column_types.as_deref(),
             &layout,
+            &resolver.catalog,
         )?;
     }
     emit_do_update_subqueries(
@@ -2170,6 +2172,7 @@ fn rewrite_expr_to_registers(
     excluded_decoded_start: Option<usize>,
     decoded_column_types: Option<&[Option<Box<ast::Type>>]>,
     layout: &ColumnLayout,
+    catalog: &crate::translate::catalog::CatalogContext,
 ) -> crate::Result<WalkControl> {
     use ast::Expr;
     let table_name_norm = table_name.map(normalize_ident);
@@ -2193,9 +2196,27 @@ fn rewrite_expr_to_registers(
             .then(|| Expr::register(rowid_reg))
     };
 
+    // The namespace of the target row: its alias, or else the table name.
+    let is_target_namespace = |ns: &str| match table_alias {
+        Some(alias) => ns.eq_ignore_ascii_case(alias),
+        None => table_name_norm
+            .as_ref()
+            .is_some_and(|tn| ns.eq_ignore_ascii_case(tn)),
+    };
+
     walk_expr_mut(
         e,
         &mut |expr: &mut ast::Expr| -> crate::Result<WalkControl> {
+            // The row of the target or of `excluded`, as an argument of a
+            // function. The column references of the record are rewritten
+            // below, as the walk goes on into it.
+            bind_upsert_row_arguments(
+                expr,
+                table,
+                catalog,
+                &is_target_namespace,
+                allow_excluded && insertion.is_some(),
+            )?;
             match expr {
                 Expr::Qualified(ns, c) | Expr::DoublyQualified(_, ns, c) => {
                     let ns = normalize_ident(ns.as_str());
@@ -2204,13 +2225,7 @@ fn rewrite_expr_to_registers(
                     // the DO UPDATE scope.  It also shadows the special
                     // `excluded` pseudo-table when the alias is literally
                     // named `excluded` (SQLite's name-resolution rule).
-                    let is_target_namespace = if let Some(alias) = table_alias {
-                        ns.eq_ignore_ascii_case(alias)
-                    } else {
-                        table_name_norm
-                            .as_ref()
-                            .is_some_and(|tn| ns.eq_ignore_ascii_case(tn))
-                    };
+                    let is_target_namespace = is_target_namespace(&ns);
                     // Handle EXCLUDED.* if enabled
                     if allow_excluded && ns.eq_ignore_ascii_case("excluded") && !is_target_namespace
                     {
@@ -2273,4 +2288,67 @@ fn rewrite_expr_to_registers(
             Ok(WalkControl::Continue)
         },
     )
+}
+
+/// Replaces each argument of the function call `expr` that names the target
+/// row or the `excluded` row of ON CONFLICT DO UPDATE with a record of the
+/// columns of the row: `t`, `t.*`, `excluded` or `excluded.*`. Only a dialect
+/// whose function arguments can name a row has such arguments (see
+/// [crate::Dialect::table_name_is_row_argument]). Each field of the record is
+/// a qualified column reference, which the caller then rewrites to its
+/// register.
+fn bind_upsert_row_arguments(
+    expr: &mut ast::Expr,
+    table: &Table,
+    catalog: &crate::translate::catalog::CatalogContext,
+    is_target_namespace: &dyn Fn(&str) -> bool,
+    allow_excluded: bool,
+) -> crate::Result<()> {
+    use ast::Expr;
+    let Expr::FunctionCall { name, args, .. } = expr else {
+        return Ok(());
+    };
+    if !catalog.dialect.table_name_is_row_argument() {
+        return Ok(());
+    }
+    let mut has_record = false;
+    for arg in args.iter_mut() {
+        let (namespace, is_star) = match &**arg {
+            Expr::Qualified(namespace, column) if column.as_str() == "*" => (namespace, true),
+            Expr::Id(namespace) => (namespace, false),
+            _ => continue,
+        };
+        let normalized = normalize_ident(namespace.as_str());
+        // A column of the target row comes before a row of that name.
+        if !is_star
+            && (table.get_column_by_name(&normalized).is_some()
+                || ROWID_STRS
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case(&normalized)))
+        {
+            continue;
+        }
+        let is_target = is_target_namespace(&normalized);
+        let is_excluded = allow_excluded && !is_target && normalized == "excluded";
+        if !is_target && !is_excluded {
+            continue;
+        }
+        let fields: Vec<_> = table
+            .columns()
+            .iter()
+            .filter(|column| !column.hidden())
+            .filter_map(|column| {
+                let column_name = column.name.clone()?;
+                let reference =
+                    Expr::Qualified(namespace.clone(), ast::Name::exact(column_name.clone()));
+                Some((column_name, Box::new(reference)))
+            })
+            .collect();
+        **arg = crate::translate::expr::record_of_row(fields, None);
+        has_record = true;
+    }
+    if has_record {
+        crate::translate::expr::check_takes_records(name.as_str(), args.len(), catalog)?;
+    }
+    Ok(())
 }
