@@ -774,6 +774,7 @@ fn exprs_match(expr1: &Expr, expr2: &Expr, operands_can_swap: bool) -> bool {
             op1 == op2 && exprs_match(expr1, expr2, operands_can_swap)
         }
         (Expr::Parameter(val), Expr::Parameter(val2)) => val == val2,
+        (Expr::Variable(val), Expr::Variable(val2)) => val == val2,
         (Expr::Parenthesized(exprs1), Expr::Parenthesized(exprs2)) => {
             exprs1.len() == exprs2.len()
                 && exprs1
