@@ -2581,8 +2581,8 @@ pub enum TriggerCmd {
     },
     /// `SELECT`
     Select(Select),
-    /// `NEW.column := value` in a BEFORE INSERT trigger. Not SQL syntax: only
-    /// a dialect makes it. The SQL text of the trigger has
+    /// `NEW.column := value` in a BEFORE INSERT or UPDATE trigger. Not SQL
+    /// syntax: only a dialect makes it. The SQL text of the trigger has
     /// `SELECT test_assign('column', value)` in its place (see
     /// [TRIGGER_ASSIGN_FUNCTION]).
     Assign {

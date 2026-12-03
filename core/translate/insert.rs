@@ -53,8 +53,8 @@ use crate::{
             plan_subqueries_from_returning,
         },
         trigger_exec::{
-            fire_trigger, get_triggers_including_temp, has_triggers_including_temp,
-            trigger_assigned_columns, TriggerContext,
+            columns_set_by_triggers, fire_trigger, get_triggers_including_temp,
+            has_triggers_including_temp, TriggerContext,
         },
         upsert::{
             bind_do_update, emit_upsert, resolve_upsert_target, BoundDoUpdate, ResolvedUpsertTarget,
@@ -601,17 +601,13 @@ pub fn translate_insert(
         &btree_table,
         connection,
     );
-    let mut columns_set_by_triggers = ColumnMask::default();
-    for trigger in &relevant_before_triggers {
-        columns_set_by_triggers.union_with(&trigger_assigned_columns(trigger, &btree_table)?)?;
-    }
     let insertion = build_insertion(
         program,
         &table,
         &columns,
         ctx.num_values,
         resolver.catalog.dialect.generates_integer_primary_keys(),
-        columns_set_by_triggers,
+        columns_set_by_triggers(&relevant_before_triggers, &btree_table)?,
     )?;
 
     translate_rows_and_open_tables(

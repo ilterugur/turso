@@ -622,6 +622,19 @@ fn execute_trigger_commands(
 }
 
 /// The columns of `table` that the [ast::TriggerCmd::Assign] commands of
+/// `triggers` set.
+pub(crate) fn columns_set_by_triggers(
+    triggers: &[Arc<Trigger>],
+    table: &BTreeTable,
+) -> Result<ColumnMask> {
+    let mut columns = ColumnMask::default();
+    for trigger in triggers {
+        columns.union_with(&trigger_assigned_columns(trigger, table)?)?;
+    }
+    Ok(columns)
+}
+
+/// The columns of `table` that the [ast::TriggerCmd::Assign] commands of
 /// `trigger` set.
 pub(crate) fn trigger_assigned_columns(
     trigger: &Trigger,
