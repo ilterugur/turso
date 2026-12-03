@@ -49,6 +49,7 @@ export interface NativeDatabase {
     totalChanges(): number;
     changes(): number;
     lastInsertRowid(): number;
+    interrupt(): void;
     close();
 }
 

@@ -86,6 +86,13 @@ export declare class Database {
    */
   inTransaction(): boolean
   /**
+   * Requests interruption of the statements that are running on this connection.
+   *
+   * A running statement stops after a short number of VM instructions and fails with `SQLITE_INTERRUPT`.
+   * The request is ignored when no statement is running.
+   */
+  interrupt(): void
+  /**
    * Closes the database connection.
    *
    * # Returns

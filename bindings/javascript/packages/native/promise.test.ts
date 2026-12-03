@@ -114,6 +114,65 @@ test('busy timeout sleeps instead of blocking the event loop', async () => {
     }
 })
 
+test('interrupt stops a statement that waits for the write lock', async () => {
+    const path = `test-${randomUUID()}.db`;
+    try {
+        const conn1 = await connect(path);
+        await conn1.exec("CREATE TABLE t(x)");
+        const conn2 = await connect(path, { timeout: 60000 });
+
+        await conn1.exec("BEGIN");
+        await conn1.exec("INSERT INTO t VALUES (1)");
+
+        // conn2 parks on the busy timer, so the event loop runs the timer below
+        // and the interrupt reaches the waiting statement.
+        const start = performance.now();
+        const blocked = conn2.exec("INSERT INTO t VALUES (2)");
+        setTimeout(() => conn2.interrupt(), 50);
+        await expect(blocked).rejects.toMatchObject({ code: "SQLITE_INTERRUPT" });
+        expect(performance.now() - start).toBeLessThan(5000);
+
+        // The interrupt does not stick to the connection.
+        await conn1.exec("COMMIT");
+        await conn2.exec("INSERT INTO t VALUES (3)");
+        expect(await conn1.all("SELECT x FROM t ORDER BY x")).toEqual([{ x: 1 }, { x: 3 }]);
+    } finally {
+        unlinkSync(path);
+        unlinkSync(`${path}-wal`);
+    }
+})
+
+test('interrupt stops an iteration that has not finished', async () => {
+    const db = await connect(":memory:");
+    const rows = db.iterate(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000000000) SELECT x FROM c"
+    );
+    expect((await rows.next()).value).toEqual({ x: 1 });
+    db.interrupt();
+    // The statement checks for the interrupt every few VM instructions, so it stops
+    // after a few more rows.
+    let seen = 1;
+    let error: any;
+    try {
+        for await (const _ of rows) {
+            if (++seen > 10000) break;
+        }
+    } catch (e) {
+        error = e;
+    }
+    expect(error?.code).toBe('SQLITE_INTERRUPT');
+    expect(seen).toBeLessThan(10000);
+    expect(await db.all("SELECT 1 AS one")).toEqual([{ one: 1 }]);
+})
+
+test('interrupt without a running statement does nothing', async () => {
+    const db = await connect(":memory:");
+    db.interrupt();
+    expect(await db.all("SELECT 1 AS one")).toEqual([{ one: 1 }]);
+    db.close();
+    expect(() => db.interrupt()).toThrowError(/not open/);
+})
+
 test('exec multiple statements', async () => {
     const db = await connect(":memory:");
     await db.exec("CREATE TABLE t(x); INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)");

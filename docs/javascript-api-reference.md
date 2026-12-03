@@ -148,7 +148,9 @@ Executes a SQL statement.
 
 #### interrupt() ⇒ this
 
-This function is currently not supported.
+Cancels ongoing operations and makes them return at the earliest opportunity. A running statement stops after a short number of VM instructions and fails with `SQLITE_INTERRUPT`. The call has no effect when no statement is running.
+
+JavaScript runs on one thread, so the call can happen only while a statement is not executing a step: between two rows of `iterate()`, or from a timer while a statement waits for a lock (busy timeout).
 
 #### close() ⇒ this
 

@@ -665,6 +665,16 @@ impl Database {
         Ok(!self.conn()?.get_auto_commit())
     }
 
+    /// Requests interruption of the statements that are running on this connection.
+    ///
+    /// A running statement stops after a short number of VM instructions and fails with `SQLITE_INTERRUPT`.
+    /// The request is ignored when no statement is running.
+    #[napi]
+    pub fn interrupt(&self) -> napi::Result<()> {
+        self.conn()?.interrupt();
+        Ok(())
+    }
+
     /// Closes the database connection.
     ///
     /// # Returns

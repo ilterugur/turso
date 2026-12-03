@@ -130,6 +130,40 @@ test('readonly-db', () => {
     }
 })
 
+test('interrupt stops a statement that has not finished', () => {
+    const db = new Database(':memory:');
+    const stmt = db.prepare(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000000000) SELECT x FROM c"
+    );
+    const rows = stmt.iterate();
+    expect(rows.next().value).toEqual({ x: 1 });
+    expect(db.interrupt()).toBe(db);
+    // The statement checks for the interrupt every few VM instructions, so it stops
+    // after a few more rows.
+    let seen = 1;
+    let error: any;
+    try {
+        for (const _ of rows) {
+            if (++seen > 10000) break;
+        }
+    } catch (e) {
+        error = e;
+    }
+    expect(error?.code).toBe('SQLITE_INTERRUPT');
+    expect(seen).toBeLessThan(10000);
+    // The interrupt does not stick to the connection.
+    expect(db.prepare("SELECT 1 AS one").get()).toEqual({ one: 1 });
+    db.close();
+})
+
+test('interrupt without a running statement does nothing', () => {
+    const db = new Database(':memory:');
+    db.interrupt();
+    expect(db.prepare("SELECT 1 AS one").get()).toEqual({ one: 1 });
+    db.close();
+    expect(() => db.interrupt()).toThrowError(/not open/);
+})
+
 test('file-must-exist', () => {
     const path = `test-${randomUUID()}.db`;
     let error: any;

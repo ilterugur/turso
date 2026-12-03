@@ -350,10 +350,17 @@ class Database {
   }
 
   /**
-   * Interrupts the database connection.
+   * Interrupts the statements that are running on the database connection.
+   *
+   * A running statement stops after a short number of VM instructions and fails with `SQLITE_INTERRUPT`.
+   * The call has no effect when no statement is running.
    */
   interrupt() {
-    throw new Error("not implemented");
+    if (!this.open) {
+      throw new TypeError("The database connection is not open");
+    }
+    this.db.interrupt();
+    return this;
   }
 
   /**
