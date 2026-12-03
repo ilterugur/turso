@@ -1,7 +1,7 @@
 import { AsyncLock } from "./async-lock.js";
 import { bindParams } from "./bind.js";
 import { convertError, prepareStatement, resetStatement, stepSync } from "./sqlite-error.js";
-import { NativeDatabase, NativeStatement, QueryOptions, STEP_IO, STEP_ROW, STEP_DONE, STEP_SLEEP, DatabaseOpts } from "./types.js";
+import { NativeDatabase, NativeStatement, QueryOptions, STEP_IO, STEP_ROW, STEP_DONE, STEP_SLEEP, DatabaseOpts, WalFrame, WalFrameInfo, WalState } from "./types.js";
 
 // The engine returned STEP_SLEEP: it wants the statement stepped again after a
 // delay (busy-handler backoff, or a yield with no pending I/O). Park the step
@@ -692,6 +692,83 @@ class Database {
       exec.reset();
       this.execLock.release();
     }
+  }
+
+  /**
+   * Returns the position of the write-ahead log of the database.
+   *
+   * A checkpoint that restarts the log makes frame numbers start again from 1; compare
+   * `checkpointSeqNo` between calls to notice it. Raw WAL access is for tools that copy the log, see
+   * `walDisableAutoActions()`. The database must be in WAL mode.
+   */
+  walState(): WalState {
+    if (!this.connected || !this.open) {
+      throw new TypeError("The database connection is not open");
+    }
+    return this.db.walState();
+  }
+
+  /**
+   * Reads frame `frameNo` (counted from 1) from the write-ahead log. The call throws when the log has
+   * no such frame, for example because a checkpoint restarted the log.
+   *
+   * @param {number} frameNo - The frame number.
+   */
+  walGetFrame(frameNo: number): WalFrame {
+    if (!this.connected || !this.open) {
+      throw new TypeError("The database connection is not open");
+    }
+    return this.db.walGetFrame(frameNo);
+  }
+
+  /**
+   * Stops the connection from checkpointing the write-ahead log and from restarting it. A tool that
+   * copies the log calls this so that frames stay in the log until it has copied them. Other
+   * connections of the database keep their own settings.
+   */
+  walDisableAutoActions(): void {
+    if (!this.connected || !this.open) {
+      throw new TypeError("The database connection is not open");
+    }
+    this.db.walDisableAutoActions();
+  }
+
+  /**
+   * Starts a session that stores frames in the write-ahead log, to apply frames that
+   * `walGetFrame()` read from another database. End the session with `walInsertEnd()`.
+   */
+  walInsertBegin(): void {
+    if (!this.connected || !this.open) {
+      throw new TypeError("The database connection is not open");
+    }
+    this.db.walInsertBegin();
+  }
+
+  /**
+   * Stores `frame` (frame header and page) as frame `frameNo` of the write-ahead log. Frame numbers
+   * must follow each other without a gap. A frame that is already in the log must have the same page.
+   *
+   * @param {number} frameNo - The frame number.
+   * @param {Uint8Array} frame - The frame, as `walGetFrame()` returned it.
+   */
+  walInsertFrame(frameNo: number, frame: Uint8Array): WalFrameInfo {
+    if (!this.connected || !this.open) {
+      throw new TypeError("The database connection is not open");
+    }
+    return this.db.walInsertFrame(frameNo, frame);
+  }
+
+  /**
+   * Ends the session that `walInsertBegin()` started. The frames after the last commit frame are
+   * dropped, unless `forceCommit` is true.
+   *
+   * @param {boolean} [forceCommit=false] - Commit the frames that the session stored.
+   */
+  walInsertEnd(forceCommit: boolean = false): void {
+    if (!this.connected || !this.open) {
+      throw new TypeError("The database connection is not open");
+    }
+    this.db.walInsertEnd(forceCommit);
   }
 
   /**

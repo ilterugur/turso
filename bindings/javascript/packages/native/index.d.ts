@@ -85,6 +85,32 @@ export declare class Database {
    * `true` if a transaction is open, `false` if in autocommit mode.
    */
   inTransaction(): boolean
+  /** Returns the position of the write-ahead log. */
+  walState(): WalState
+  /**
+   * Reads frame `frameNo` (counted from 1) from the write-ahead log.
+   *
+   * The call fails when the log has no such frame, for example because a checkpoint restarted
+   * the log since the caller read `walState()`.
+   */
+  walGetFrame(frameNo: number): WalFrame
+  /**
+   * Stops the connection from checkpointing the write-ahead log and from restarting it, so
+   * that the caller decides when frames leave the log.
+   */
+  walDisableAutoActions(): void
+  /** Starts a session that stores frames in the write-ahead log. */
+  walInsertBegin(): void
+  /**
+   * Stores `frame` (frame header and page) as frame `frameNo` of the write-ahead log. A frame
+   * that is already in the log must have the same page.
+   */
+  walInsertFrame(frameNo: number, frame: Uint8Array): WalFrameInfo
+  /**
+   * Ends the session that `walInsertBegin()` started. The frames after the last commit frame
+   * are dropped, unless `forceCommit` is true.
+   */
+  walInsertEnd(forceCommit: boolean): void
   /**
    * Closes the database connection.
    *
@@ -206,4 +232,31 @@ export interface TableColumn {
   column?: string | null
   table?: string | null
   database?: string | null
+}
+
+/** A frame of the write-ahead log, see `Database.walGetFrame()`. */
+export interface WalFrame {
+  /** The page that the frame holds. */
+  pageNo: number
+  /** For a commit frame, the size of the database in pages after the commit. 0 otherwise. */
+  dbSize: number
+  /** The frame as stored in the log: a 24-byte frame header followed by the page. */
+  frame: Uint8Array
+}
+
+/** What `Database.walInsertFrame()` found in the frame it stored. */
+export interface WalFrameInfo {
+  pageNo: number
+  dbSize: number
+}
+
+/** The position of the write-ahead log, see `Database.walState()`. */
+export interface WalState {
+  /**
+   * Number of checkpoints that restarted the log. Frame numbers start again from 1 after
+   * a restart.
+   */
+  checkpointSeqNo: number
+  /** Number of the last frame in the log. 0 when the log is empty. */
+  maxFrame: number
 }

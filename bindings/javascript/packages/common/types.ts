@@ -28,6 +28,30 @@ export interface QueryOptions {
     queryTimeout?: number
 }
 
+/** The position of the write-ahead log. */
+export interface WalState {
+    /** Number of checkpoints that restarted the log. Frame numbers start again from 1 after a restart. */
+    checkpointSeqNo: number,
+    /** Number of the last frame in the log. 0 when the log is empty. */
+    maxFrame: number,
+}
+
+/** A frame of the write-ahead log. */
+export interface WalFrame {
+    /** The page that the frame holds. */
+    pageNo: number,
+    /** For a commit frame, the size of the database in pages after the commit. 0 otherwise. */
+    dbSize: number,
+    /** The frame as stored in the log: a 24-byte frame header followed by the page. */
+    frame: Uint8Array,
+}
+
+/** What `walInsertFrame()` found in the frame it stored. */
+export interface WalFrameInfo {
+    pageNo: number,
+    dbSize: number,
+}
+
 export interface NativeDatabase {
     memory: boolean,
     path: string,
@@ -49,6 +73,12 @@ export interface NativeDatabase {
     totalChanges(): number;
     changes(): number;
     lastInsertRowid(): number;
+    walState(): WalState;
+    walGetFrame(frameNo: number): WalFrame;
+    walDisableAutoActions(): void;
+    walInsertBegin(): void;
+    walInsertFrame(frameNo: number, frame: Uint8Array): WalFrameInfo;
+    walInsertEnd(forceCommit: boolean): void;
     close();
 }
 

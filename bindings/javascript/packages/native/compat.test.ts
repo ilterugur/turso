@@ -130,6 +130,61 @@ test('readonly-db', () => {
     }
 })
 
+test('wal frames of one database restore another database', () => {
+    const sourcePath = `test-${randomUUID()}.db`;
+    const targetPath = `test-${randomUUID()}.db`;
+    try {
+        const source = new Database(sourcePath);
+        source.walDisableAutoActions();
+        source.exec("CREATE TABLE t(x)");
+        source.exec("INSERT INTO t VALUES (1), (2), (3)");
+        source.exec("INSERT INTO t VALUES (4)");
+
+        const { checkpointSeqNo, maxFrame } = source.walState();
+        expect(maxFrame).toBeGreaterThan(0);
+        const pageSize = (source.prepare("PRAGMA page_size").all()[0] as any).page_size as number;
+
+        const target = new Database(targetPath);
+        target.walInsertBegin();
+        let commits = 0;
+        for (let frameNo = 1; frameNo <= maxFrame; frameNo++) {
+            const { pageNo, dbSize, frame } = source.walGetFrame(frameNo);
+            expect(frame.length).toBe(24 + pageSize);
+            expect(pageNo).toBeGreaterThan(0);
+            expect(target.walInsertFrame(frameNo, frame)).toEqual({ pageNo, dbSize });
+            if (dbSize > 0) commits++;
+        }
+        expect(commits).toBeGreaterThan(1);
+        target.walInsertEnd();
+
+        expect(target.walState()).toEqual({ checkpointSeqNo, maxFrame });
+        expect(target.prepare("SELECT x FROM t ORDER BY x").all()).toEqual([{ x: 1 }, { x: 2 }, { x: 3 }, { x: 4 }]);
+        source.close();
+        target.close();
+    } finally {
+        for (const path of [sourcePath, targetPath]) {
+            unlinkSync(path);
+            unlinkSync(`${path}-wal`);
+        }
+    }
+})
+
+test('wal api reports misuse', () => {
+    const path = `test-${randomUUID()}.db`;
+    try {
+        const db = new Database(path);
+        db.exec("CREATE TABLE t(x)");
+        const { maxFrame } = db.walState();
+        expect(() => db.walGetFrame(0)).toThrowError(/start at 1/);
+        expect(() => db.walGetFrame(maxFrame + 1)).toThrow();
+        db.close();
+        expect(() => db.walState()).toThrowError(/not open/);
+    } finally {
+        unlinkSync(path);
+        unlinkSync(`${path}-wal`);
+    }
+})
+
 test('file-must-exist', () => {
     const path = `test-${randomUUID()}.db`;
     let error: any;

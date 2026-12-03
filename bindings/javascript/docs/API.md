@@ -156,6 +156,24 @@ Cancel ongoing operations and make them return at earliest opportunity.
 
 This function is currently not supported.
 
+### walState() ⇒ object
+
+Returns the position of the write-ahead log of a database in WAL mode: `{ checkpointSeqNo, maxFrame }`. `maxFrame` is the number of the last frame, 0 when the log is empty. A checkpoint that restarts the log increases `checkpointSeqNo`, and frame numbers start again from 1.
+
+**Note:** Raw WAL access is an extension in Turso and not available in `better-sqlite3`. It is meant for tools that copy the log, for example to replicate or back up a database.
+
+### walGetFrame(frameNo) ⇒ object
+
+Reads frame `frameNo` (counted from 1) from the log. Returns `{ pageNo, dbSize, frame }`. `frame` is a `Uint8Array` with the 24-byte frame header followed by the page. `dbSize` is the size of the database in pages after a commit frame, and 0 for the other frames. The call throws when the log has no such frame, for example because a checkpoint restarted the log since `walState()`.
+
+### walDisableAutoActions() ⇒ undefined
+
+Stops this connection from checkpointing the log and from restarting it. A tool that copies the log calls this so that frames stay in the log until it has copied them. A checkpoint by another connection, or `PRAGMA wal_checkpoint`, still moves frames out of the log.
+
+### walInsertBegin() ⇒ undefined, walInsertFrame(frameNo, frame) ⇒ object, walInsertEnd([forceCommit]) ⇒ undefined
+
+Store frames that `walGetFrame()` read from another database. `walInsertBegin()` starts a session, `walInsertFrame()` stores a frame as frame `frameNo` (frame numbers must follow each other without a gap, and a frame that is already in the log must have the same page) and returns `{ pageNo, dbSize }`, and `walInsertEnd()` ends the session. The frames after the last commit frame are dropped, unless `forceCommit` is true.
+
 ### close() ⇒ this
 
 Closes the database connection.

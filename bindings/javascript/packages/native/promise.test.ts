@@ -160,6 +160,38 @@ test('readonly-db', async () => {
     }
 })
 
+test('wal frames of one database restore another database', async () => {
+    const sourcePath = `test-${randomUUID()}.db`;
+    const targetPath = `test-${randomUUID()}.db`;
+    try {
+        const source = await connect(sourcePath);
+        source.walDisableAutoActions();
+        await source.exec("CREATE TABLE t(x)");
+        await source.exec("INSERT INTO t VALUES (1), (2), (3)");
+
+        const { checkpointSeqNo, maxFrame } = source.walState();
+        expect(maxFrame).toBeGreaterThan(0);
+
+        const target = await connect(targetPath);
+        target.walInsertBegin();
+        for (let frameNo = 1; frameNo <= maxFrame; frameNo++) {
+            const { pageNo, dbSize, frame } = source.walGetFrame(frameNo);
+            expect(target.walInsertFrame(frameNo, frame)).toEqual({ pageNo, dbSize });
+        }
+        target.walInsertEnd();
+
+        expect(target.walState()).toEqual({ checkpointSeqNo, maxFrame });
+        expect(await target.all("SELECT x FROM t ORDER BY x")).toEqual([{ x: 1 }, { x: 2 }, { x: 3 }]);
+        source.close();
+        target.close();
+    } finally {
+        for (const path of [sourcePath, targetPath]) {
+            unlinkSync(path);
+            unlinkSync(`${path}-wal`);
+        }
+    }
+})
+
 test('file-must-exist', async () => {
     const path = `test-${randomUUID()}.db`;
     const error = await connect(path, { fileMustExist: true }).then(() => undefined, (e) => e);

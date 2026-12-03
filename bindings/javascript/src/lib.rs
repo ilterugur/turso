@@ -24,6 +24,7 @@ use std::{
 };
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::format::FmtSpan;
+use turso_core::storage::sqlite3_ondisk::WAL_FRAME_HEADER_SIZE;
 use turso_core::{ConnectOpts, SessionRole};
 use turso_sqlite::SqliteDialect;
 
@@ -206,6 +207,34 @@ pub struct DatabaseOpts {
 #[derive(Clone)]
 pub struct QueryOptions {
     pub query_timeout: Option<u32>,
+}
+
+/// The position of the write-ahead log, see `Database.walState()`.
+#[napi(object)]
+pub struct WalState {
+    /// Number of checkpoints that restarted the log. Frame numbers start again from 1 after
+    /// a restart.
+    pub checkpoint_seq_no: u32,
+    /// Number of the last frame in the log. 0 when the log is empty.
+    pub max_frame: i64,
+}
+
+/// A frame of the write-ahead log, see `Database.walGetFrame()`.
+#[napi(object)]
+pub struct WalFrame {
+    /// The page that the frame holds.
+    pub page_no: u32,
+    /// For a commit frame, the size of the database in pages after the commit. 0 otherwise.
+    pub db_size: u32,
+    /// The frame as stored in the log: a 24-byte frame header followed by the page.
+    pub frame: Uint8Array,
+}
+
+/// What `Database.walInsertFrame()` found in the frame it stored.
+#[napi(object)]
+pub struct WalFrameInfo {
+    pub page_no: u32,
+    pub db_size: u32,
 }
 
 #[napi(object)]
@@ -663,6 +692,86 @@ impl Database {
     #[napi]
     pub fn in_transaction(&self) -> napi::Result<bool> {
         Ok(!self.conn()?.get_auto_commit())
+    }
+
+    /// Returns the position of the write-ahead log.
+    #[napi]
+    pub fn wal_state(&self) -> napi::Result<WalState, String> {
+        let conn = self.conn().map_err(with_string_code)?;
+        let state = conn.wal_state().map_err(to_sqlite_error)?;
+        Ok(WalState {
+            checkpoint_seq_no: state.checkpoint_seq_no,
+            max_frame: state.max_frame as i64,
+        })
+    }
+
+    /// Reads frame `frameNo` (counted from 1) from the write-ahead log.
+    ///
+    /// The call fails when the log has no such frame, for example because a checkpoint restarted
+    /// the log since the caller read `walState()`.
+    #[napi]
+    pub fn wal_get_frame(&self, frame_no: i64) -> napi::Result<WalFrame, String> {
+        let conn = self.conn().map_err(with_string_code)?;
+        if frame_no < 1 {
+            return Err(with_string_code(create_generic_error(
+                "WAL frame numbers start at 1",
+            )));
+        }
+        let mut frame = vec![0u8; WAL_FRAME_HEADER_SIZE + conn.get_page_size().get() as usize];
+        let info = conn
+            .wal_get_frame(frame_no as u64, &mut frame)
+            .map_err(to_sqlite_error)?;
+        Ok(WalFrame {
+            page_no: info.page_no,
+            db_size: info.db_size,
+            frame: Uint8Array::from(frame),
+        })
+    }
+
+    /// Stops the connection from checkpointing the write-ahead log and from restarting it, so
+    /// that the caller decides when frames leave the log.
+    #[napi]
+    pub fn wal_disable_auto_actions(&self) -> napi::Result<()> {
+        self.conn()?.wal_auto_actions_disable();
+        Ok(())
+    }
+
+    /// Starts a session that stores frames in the write-ahead log.
+    #[napi]
+    pub fn wal_insert_begin(&self) -> napi::Result<(), String> {
+        let conn = self.conn().map_err(with_string_code)?;
+        conn.wal_insert_begin().map_err(to_sqlite_error)
+    }
+
+    /// Stores `frame` (frame header and page) as frame `frameNo` of the write-ahead log. A frame
+    /// that is already in the log must have the same page.
+    #[napi]
+    pub fn wal_insert_frame(
+        &self,
+        frame_no: i64,
+        frame: Uint8Array,
+    ) -> napi::Result<WalFrameInfo, String> {
+        let conn = self.conn().map_err(with_string_code)?;
+        if frame_no < 1 {
+            return Err(with_string_code(create_generic_error(
+                "WAL frame numbers start at 1",
+            )));
+        }
+        let info = conn
+            .wal_insert_frame(frame_no as u64, frame.as_ref())
+            .map_err(to_sqlite_error)?;
+        Ok(WalFrameInfo {
+            page_no: info.page_no,
+            db_size: info.db_size,
+        })
+    }
+
+    /// Ends the session that `walInsertBegin()` started. The frames after the last commit frame
+    /// are dropped, unless `forceCommit` is true.
+    #[napi]
+    pub fn wal_insert_end(&self, force_commit: bool) -> napi::Result<(), String> {
+        let conn = self.conn().map_err(with_string_code)?;
+        conn.wal_insert_end(force_commit).map_err(to_sqlite_error)
     }
 
     /// Closes the database connection.
