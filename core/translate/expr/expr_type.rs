@@ -10,7 +10,9 @@ use crate::ast;
 use super::custom_type_operators::find_operator_call;
 use super::get_expr_affinity;
 use crate::dialect::{CastSource, Dialect, EngineType, OperandType, TypeIdentity, TypeRef};
-use crate::function::{AggFunc, Func, ResultType, ReturnType, ScalarFunc, WindowFunc};
+use crate::function::Func;
+#[cfg(test)]
+use crate::function::{AggFunc, ResultType, ReturnType, ScalarFunc, WindowFunc};
 use crate::schema::{BTreeTable, Column, Schema, Table, TypeDef};
 use crate::sync::Arc;
 use crate::translate::emitter::Resolver;
@@ -244,7 +246,9 @@ pub(crate) enum TypeEnv<'a> {
         dialect: &'a dyn Dialect,
     },
     /// The DECODE of a custom type. `value` is the stored value, a value of
-    /// the type's BASE.
+    /// the type's BASE. No dialect creates a type with a DECODE expression, so
+    /// only tests type one.
+    #[cfg(test)]
     TypeBody {
         value: ExprType,
         schema: &'a Schema,
@@ -275,6 +279,7 @@ impl<'a> TypeEnv<'a> {
         match self {
             Self::Statement { resolver, .. } => Some(resolver.catalog.dialect.as_ref()),
             Self::Table { dialect, .. } => Some(*dialect),
+            #[cfg(test)]
             Self::TypeBody { .. } => None,
         }
     }
@@ -282,7 +287,9 @@ impl<'a> TypeEnv<'a> {
     pub(crate) fn schema(&self) -> &Schema {
         match self {
             Self::Statement { resolver, .. } => resolver.schema(),
-            Self::Table { schema, .. } | Self::TypeBody { schema, .. } => schema,
+            Self::Table { schema, .. } => schema,
+            #[cfg(test)]
+            Self::TypeBody { schema, .. } => schema,
         }
     }
 
@@ -292,41 +299,44 @@ impl<'a> TypeEnv<'a> {
             Self::Statement { resolver, .. } => resolver.resolve_function(name, arg_count),
             // The schema is read without the connection's dialect. Both
             // dialects resolve built-in functions the same way.
-            Self::Table { syms, .. } | Self::TypeBody { syms, .. } => {
-                match crate::dialect::resolve_builtin_function(name, arg_count)? {
-                    Some(func) => Ok(Some(func)),
-                    None => Ok(syms.resolve_function(name, arg_count).map(Func::External)),
-                }
-            }
+            Self::Table { syms, .. } => resolve_without_statement(syms, name, arg_count),
+            #[cfg(test)]
+            Self::TypeBody { syms, .. } => resolve_without_statement(syms, name, arg_count),
         }
     }
 
     pub(super) fn tables(&self) -> Option<&TableReferences> {
         match self {
             Self::Statement { tables, .. } => *tables,
-            Self::Table { .. } | Self::TypeBody { .. } => None,
+            Self::Table { .. } => None,
+            #[cfg(test)]
+            Self::TypeBody { .. } => None,
         }
     }
 
     pub(super) fn resolver(&self) -> Option<&Resolver<'a>> {
         match self {
             Self::Statement { resolver, .. } => Some(resolver),
-            Self::Table { .. } | Self::TypeBody { .. } => None,
+            Self::Table { .. } => None,
+            #[cfg(test)]
+            Self::TypeBody { .. } => None,
         }
     }
 
     /// The type of a name in a CREATE TYPE body: `value` or a parameter.
     /// Anywhere else a name is not bound yet.
     fn name_type(&self, name: &str) -> ExprType {
-        let Self::TypeBody { value, .. } = self else {
-            return ExprType::NotKnownYet;
-        };
-        if name.eq_ignore_ascii_case("value") {
-            return value.clone();
+        #[cfg(test)]
+        if let Self::TypeBody { value, .. } = self {
+            if name.eq_ignore_ascii_case("value") {
+                return value.clone();
+            }
+            // A type parameter holds the argument written in the column's type,
+            // such as numeric(10, 2), unconverted, so its kind is not known.
+            return ExprType::Unknown;
         }
-        // A type parameter holds the argument written in the column's type,
-        // such as numeric(10, 2), unconverted, so its kind is not known.
-        ExprType::Unknown
+        let _ = name;
+        ExprType::NotKnownYet
     }
 
     fn self_table_column_type(&self, column: usize) -> Option<ExprType> {
@@ -344,20 +354,32 @@ impl<'a> TypeEnv<'a> {
                 table.is_strict,
                 schema,
             )),
+            #[cfg(test)]
             Self::TypeBody { .. } => None,
         }
     }
 }
 
-/// The type of `expr`, as the dialect of the statement gives it. An
-/// expression read without a statement, such as an index expression or the body
-/// of a type, is typed by the rules of SQLite: the schema is read without a
-/// dialect.
+fn resolve_without_statement(
+    syms: &SymbolTable,
+    name: &str,
+    arg_count: usize,
+) -> Result<Option<Func>> {
+    match crate::dialect::resolve_builtin_function(name, arg_count)? {
+        Some(func) => Ok(Some(func)),
+        None => Ok(syms.resolve_function(name, arg_count).map(Func::External)),
+    }
+}
+
+/// The type of `expr`, as the dialect gives it.
 pub(crate) fn type_of(expr: &ast::Expr, env: &TypeEnv) -> ExprType {
     let expr = without_wrappers(expr);
     match env.dialect() {
         Some(dialect) => dialect.type_of(expr, &ExprTyper { env }),
+        #[cfg(test)]
         None => sqlite_rules(expr, env),
+        #[cfg(not(test))]
+        None => unreachable!("every expression is typed with a dialect"),
     }
 }
 
@@ -448,9 +470,9 @@ pub(crate) fn sqlite_type_of_for_tests(expr: &ast::Expr, typer: &ExprTyper) -> E
     sqlite_rules(without_wrappers(expr), typer.env)
 }
 
-// FIXME: This copy of the typing rules of SQLite types only the body of a CREATE TYPE, and goes with DECODE.
-/// The type of `expr` by the rules of SQLite. `expr` has no wrappers (see
-/// [without_wrappers]).
+/// The type of `expr` by the rules of SQLite, which the unit tests of core
+/// check. `expr` has no wrappers (see [without_wrappers]).
+#[cfg(test)]
 fn sqlite_rules(expr: &ast::Expr, env: &TypeEnv) -> ExprType {
     match expr {
         ast::Expr::Literal(literal) => literal_type(literal),
@@ -715,6 +737,7 @@ impl ColumnCustomType {
     }
 }
 
+#[cfg(test)]
 fn literal_type(literal: &ast::Literal) -> ExprType {
     match literal {
         ast::Literal::Null => ExprType::Null,
@@ -968,6 +991,7 @@ fn written_type_params(type_name: &ast::Type) -> Vec<Box<ast::Expr>> {
     }
 }
 
+#[cfg(test)]
 /// The type a function returns. Unlike a CAST target, a custom type needs no
 /// arguments: `numeric_add` returns a numeric of any precision and scale.
 fn call_result_type(type_name: &ast::Type, schema: &Schema) -> ExprType {
@@ -980,6 +1004,7 @@ fn call_result_type(type_name: &ast::Type, schema: &Schema) -> ExprType {
     }
 }
 
+#[cfg(test)]
 fn binary_type(
     lhs: &ast::Expr,
     op: &ast::Operator,
@@ -1067,6 +1092,7 @@ pub fn array_valued_type(ty: ExprType, schema: &Schema) -> ExprType {
     ExprType::array(scalar, 1)
 }
 
+#[cfg(test)]
 /// The type of the operator expression `expr` when a custom type's function runs
 /// it: what the function returns. `None` means SQLite's operator runs. An
 /// operator that does not exist, such as `date * 2`, has no type: emitting it
@@ -1115,6 +1141,7 @@ fn read_type(type_def: &TypeDef) -> ExprType {
     ExprType::Builtin(type_def.value_type())
 }
 
+#[cfg(test)]
 /// The type of `-x` and `abs(x)`. Negating a decimal written in the statement
 /// gives a decimal, as `-0.5` is one.
 fn negated_type(ty: ExprType) -> ExprType {
@@ -1168,6 +1195,9 @@ pub(crate) fn decode_type(
     if type_def.decode_returns_value_unchanged() {
         return None;
     }
+    if type_def.enum_values().is_some() {
+        return Some(ExprType::Builtin(BuiltinType::Text));
+    }
     let decode = match type_def.decode()? {
         Conversion::Expr(decode) => decode,
         // A type written in Rust says what its DECODE gives when it is
@@ -1175,14 +1205,20 @@ pub(crate) fn decode_type(
         Conversion::Function(_) => return Some(ExprType::Builtin(type_def.value_type())),
         Conversion::Unchanged => return None,
     };
-    Some(type_of(
+    #[cfg(test)]
+    return Some(type_of(
         decode,
         &TypeEnv::TypeBody {
             value: ExprType::Builtin(base),
             schema,
             syms,
         },
-    ))
+    ));
+    #[cfg(not(test))]
+    {
+        let _ = (decode, base, schema, syms);
+        unreachable!("no dialect creates a type with a DECODE expression")
+    }
 }
 
 /// The kind of value a BASE holds: that of a type it names, or of a SQLite type.
@@ -1279,6 +1315,7 @@ fn arithmetic_type(lhs: &ExprType, rhs: &ExprType) -> ExprType {
     })
 }
 
+#[cfg(test)]
 fn function_type(name: &ast::Name, args: &[Box<ast::Expr>], env: &TypeEnv) -> ExprType {
     let Ok(Some(func)) = env.resolve_function(name.as_str(), args.len()) else {
         return ExprType::Builtin(BuiltinType::Any);
@@ -1302,6 +1339,7 @@ fn function_type(name: &ast::Name, args: &[Box<ast::Expr>], env: &TypeEnv) -> Ex
     }
 }
 
+#[cfg(test)]
 /// The type of a call to a function, from the way its result type follows
 /// from its arguments.
 fn result_type(result_type: ResultType, args: &[Box<ast::Expr>], env: &TypeEnv) -> ExprType {
@@ -1398,6 +1436,7 @@ pub fn first_and_third_arguments(
         .map(|(_, arg)| arg)
 }
 
+#[cfg(test)]
 /// The type of a call to a function that declares the type it returns.
 fn declared_return_type(
     return_type: ReturnType,
