@@ -110,7 +110,12 @@ impl Dialect for PostgresDialect {
 
     fn parse_internal(&self, sql: &str) -> Result<(Option<turso_core::ast::Cmd>, usize)> {
         let mut parser = turso_parser::parser::Parser::new(sql.as_bytes());
-        let cmd = parser.next_cmd()?;
+        let mut cmd = parser.next_cmd()?;
+        // The schema keeps an assignment to NEW of a trigger as a call of
+        // test_assign (see the feature test_assign of turso_pg_parser).
+        if let Some(cmd) = &mut cmd {
+            turso_core::dialect::parse_trigger_assignments(cmd);
+        }
         Ok((cmd, parser.offset()))
     }
 
